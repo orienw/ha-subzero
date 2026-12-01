@@ -265,7 +265,7 @@ Concurrent callers share reads, and canceling one caller does not interrupt a re
 
 ### Live updates, periodic checks, and availability
 
-Selected appliances on one account share a single live connection. If an appliance cannot be read during setup, it is logged as a warning and stays unavailable until state arrives while your other appliances load normally. Setup retries only if no appliance can be read.
+Selected appliances on one account share a single live connection. If an appliance cannot be read during setup, it is logged as a warning and stays unavailable until state arrives while your other appliances load normally. Setup retries if none of your selected appliances report usable state, or if the appliance list request is rate-limited.
 
 Changing **State check interval** or **Firebase appliance alerts** in **Configure** applies immediately without reloading entities. Adding or removing appliances, or saving an updated appliance temperature unit, reloads the integration.
 
