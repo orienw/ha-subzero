@@ -502,16 +502,6 @@ def temperature_range(key: str, data: dict) -> tuple[int, int] | None:
     return None
 
 
-def setpoint_value(key: str, value: float, celsius: bool) -> int:
-    """The °F setpoint to send for `value`, converted from Celsius when `celsius`.
-
-    Oven and probe targets chosen in Fahrenheit are sent in 5 °F steps, and ones
-    chosen in Celsius as the nearest whole °F.
-    """
-    step = 5 if key.startswith(OVEN_PREFIXES) and not celsius else 1
-    return step * round(value / step)
-
-
 def start_temperature(data: dict, key: str, kept: int | None) -> int | None:
     """The setpoint to keep for a remote start in the cavity's cooking mode.
 

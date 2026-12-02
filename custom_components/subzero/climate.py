@@ -18,7 +18,6 @@ from . import SubZeroConfigEntry
 from .controls import (
     freezer_setpoint_enabled,
     is_finite_number,
-    setpoint_value,
     supports_control,
     temperature_range,
 )
@@ -164,14 +163,10 @@ class SubZeroClimate(SubZeroEntity, ClimateEntity):
         mode = kwargs.get("hvac_mode")
         if mode is not None and mode not in self.hvac_modes:
             raise ServiceValidationError("The appliance does not support that mode.")
-        key = self.entity_description.key
-        native = setpoint_value(
-            key, value, self.hass.config.units.temperature_unit != UnitOfTemperature.FAHRENHEIT
-        )
         if self._oven and mode == HVACMode.HEAT:
-            await self.coordinator.async_start(f"{self._prefix}_unit_on", native)
+            await self.coordinator.async_start(f"{self._prefix}_unit_on", round(value))
             return
-        properties = {key: native}
+        properties = {self.entity_description.key: round(value)}
         if self._oven and mode is not None:
             properties[f"{self._prefix}_unit_on"] = False
         await self.coordinator.async_set_properties(properties)

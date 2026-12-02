@@ -2587,7 +2587,7 @@ async def test_climate_accepts_the_celsius_range_ends_it_shows(hass, appliances)
         appliances.client.set_property.assert_awaited_with("fridge", "ref_set_temp", expected)
 
 
-async def test_probe_targets_round_to_five_degrees(hass, appliances):
+async def test_probe_targets_are_sent_as_requested(hass, appliances):
     await appliances.update("oven", {"cav_probe_on": True, "cav_unit_on": True})
     await hass.services.async_call(
         "number",
@@ -2595,7 +2595,7 @@ async def test_probe_targets_round_to_five_degrees(hass, appliances):
         {"entity_id": "number.oven_upper_oven_probe_target_temperature", "value": 152},
         blocking=True,
     )
-    appliances.client.set_property.assert_awaited_once_with("oven", "cav_probe_set_temp", 150)
+    appliances.client.set_property.assert_awaited_once_with("oven", "cav_probe_set_temp", 152)
 
 
 async def test_running_kitchen_timer_without_an_end_time_shows_its_duration(hass, appliances):
