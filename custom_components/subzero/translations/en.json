@@ -42,6 +42,7 @@
     },
     "abort": {
       "already_configured": "This account is already configured. Open Configure on its existing Sub-Zero entry to add appliances.",
+      "already_in_progress": "Setup for this account is already in progress.",
       "all_configured": "These appliances are already managed by another Sub-Zero entry.",
       "no_appliances": "No connected appliances were found on this account.",
       "wrong_account": "Sign in with the original Sub-Zero account.",
