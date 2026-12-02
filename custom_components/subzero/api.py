@@ -162,7 +162,10 @@ def retry_delay(value: str | None) -> float:
     return 600
 
 
-def _object(value, expected=dict) -> dict | list:
+INVALID_RESPONSE = "Sub-Zero returned an invalid API response."
+
+
+def _object(value, expected=dict, message="Sub-Zero sent an invalid notification.") -> dict | list:
     layers = 0
     while isinstance(value, str):
         try:
@@ -174,10 +177,10 @@ def _object(value, expected=dict) -> dict | list:
                     raise ValueError from None
                 value = decoded
         except ValueError, RecursionError:
-            raise ApiError("Sub-Zero sent an invalid notification.") from None
+            raise ApiError(message) from None
         layers += 1
     if not isinstance(value, expected):
-        raise ApiError("Sub-Zero sent an invalid notification.")
+        raise ApiError(message)
     if layers > 1:
         _LOGGER.debug("Decoded %d JSON string layers", layers)
     return value
@@ -220,20 +223,20 @@ def _rejected(response: dict) -> bool:
             return True
         if depth == 2 or response.get("pload") is None:
             break
-        response = _object(response["pload"])
+        response = _object(response["pload"], message=INVALID_RESPONSE)
     return False
 
 
 def _check_control_response(response: dict, message: str) -> None:
     if _rejected(response):
         raise ApiError(message)
-    response = _object(response.get("resp", response))
+    response = _object(response.get("resp", response), message=INVALID_RESPONSE)
     if _rejected(response):
         raise ApiError(message)
     for _ in range(2):
         if "status" in response or response.get("pload") is None:
             break
-        response = _object(response["pload"])
+        response = _object(response["pload"], message=INVALID_RESPONSE)
     if response and "status" not in response:
         raise ApiError(message)
 
@@ -399,7 +402,7 @@ async def _decode_command_response(response: aiohttp.ClientResponse) -> dict | N
     if response.status < 300 and body in ("", "OK", '"OK"'):
         return {}
     try:
-        result = _object(body)
+        result = _object(body, message=INVALID_RESPONSE)
     except ApiError:
         result = None
     if (
@@ -409,7 +412,7 @@ async def _decode_command_response(response: aiohttp.ClientResponse) -> dict | N
     ):
         return {}
     if response.status < 300:
-        return _object(result)
+        return _object(result, message=INVALID_RESPONSE)
     return None
 
 
@@ -422,16 +425,16 @@ async def _decode_json_response(
         try:
             return json.loads(body) if body else None
         except ValueError:
-            raise ApiError("Sub-Zero returned an invalid API response.") from None
+            raise ApiError(INVALID_RESPONSE) from None
     try:
         payload = await response.json(content_type=None)
         if list_response:
-            return _object(payload, expected=(dict, list))
+            return _object(payload, expected=(dict, list), message=INVALID_RESPONSE)
         if isinstance(payload, list):
-            raise ApiError("Sub-Zero returned an invalid API response.")
-        return _object(payload)
+            raise ApiError(INVALID_RESPONSE)
+        return _object(payload, message=INVALID_RESPONSE)
     except ValueError:
-        raise ApiError("Sub-Zero returned an invalid API response.") from None
+        raise ApiError(INVALID_RESPONSE) from None
 
 
 class _SignalRWatch:
@@ -839,7 +842,7 @@ class SubZeroClient:
         data = await self._command(device_id, "get")
         if _rejected(data):
             raise ApiError("The appliance rejected the status request.")
-        data = _object(data.get("resp", data))
+        data = _object(data.get("resp", data), message=INVALID_RESPONSE)
         if _rejected(data):
             raise ApiError("The appliance rejected the status request.")
         model = data.get("appliance_model")
@@ -856,7 +859,9 @@ class SubZeroClient:
 
     async def open_channel(self, device_id: str) -> None:
         response = await self._command(device_id, "open_cloud_async")
-        if _rejected(response) or _rejected(_object(response.get("resp", {}))):
+        if _rejected(response) or _rejected(
+            _object(response.get("resp", {}), message=INVALID_RESPONSE)
+        ):
             raise ApiError("The appliance rejected opening its update channel.")
 
     async def set_property(self, device_id: str, key: str, value: bool | int) -> None:
@@ -890,7 +895,7 @@ class SubZeroClient:
         response = await self._command(device_id, "exit_delay")
         if _rejected(response):
             raise ApiError("Sub-Zero rejected ending the ice delay.")
-        properties = _object(response.get("resp", response))
+        properties = _object(response.get("resp", response), message=INVALID_RESPONSE)
         if _rejected(properties):
             raise ApiError("Sub-Zero rejected ending the ice delay.")
         return properties
@@ -904,7 +909,7 @@ class SubZeroClient:
                 return []
             raise
         if not isinstance(data, list):
-            raise ApiError("Sub-Zero returned an invalid API response.")
+            raise ApiError(INVALID_RESPONSE)
         faults = []
         for item in data:
             if fault := _parse_fault(item):

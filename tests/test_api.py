@@ -1983,6 +1983,22 @@ async def test_http_404_on_other_endpoints_keeps_the_status(fault_server, tokens
     assert error.value.status == 404
 
 
+async def test_a_null_reply_is_an_invalid_api_response(api_server, tokens):
+    api_server["response"] = None
+    async with aiohttp.ClientSession() as session:
+        with pytest.raises(api.ApiError, match="invalid API response"):
+            await api.SubZeroClient(session, "test-key", tokens).appliances()
+
+
+async def test_an_unusable_command_reply_is_an_invalid_api_response(control_server, tokens):
+    control_server["response"] = "null"
+    async with aiohttp.ClientSession() as session:
+        with pytest.raises(api.ApiError, match="invalid API response"):
+            await api.SubZeroClient(session, "test-key", tokens).set_property(
+                "test-fridge", "cav_light_on", True
+            )
+
+
 @pytest.mark.parametrize("status", [401, 403])
 async def test_a_refused_signalr_negotiate_is_a_connection_error(
     aiohttp_server, monkeypatch, socket_enabled, tokens, status
