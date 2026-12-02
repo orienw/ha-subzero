@@ -21,6 +21,7 @@ from homeassistant.util import dt as dt_util
 from custom_components.subzero import async_remove_entry, fcm
 from custom_components.subzero.alert_loc_keys import ALERT_LOCATION_KEYS
 from custom_components.subzero.api import ApiError
+from custom_components.subzero.auth import InvalidAuth
 from custom_components.subzero.const import DOMAIN
 from custom_components.subzero.fcm import FcmAlerts, PushClient, header_parameter, parse_alert
 from custom_components.subzero.repairs import async_report_firebase_alerts
@@ -466,6 +467,18 @@ async def test_cleanup_retains_failed_ids_and_only_removes_owned_subscriptions(
 
 
 @oven
+async def test_cleanup_clears_its_error_once_it_succeeds(hass, freezer, cloud_appliance, alerts):
+    alerts._save(fcm_psid="own-psid", fcm_registration_ids={"removed-appliance": "ours"})
+    cloud_appliance.client.unsubscribe_all_alerts.side_effect = [ApiError("Offline"), None]
+    alerts.start_cleanup()
+    await hass.async_block_till_done()
+    assert alerts.last_error == "ApiError"
+    await wait_a_pass(hass, freezer, 301)
+    assert alerts.last_error is None
+    assert alerts.entry.data["fcm_registration_ids"] == {}
+
+
+@oven
 async def test_saved_credentials_and_registration_ids_are_copied(alerts):
     ids = {"appliance": "ours"}
     credentials = {"fcm": {"registration": {"token": "old-token"}}}
@@ -846,12 +859,14 @@ async def test_refused_alert_subscriptions_raise_a_repair_until_they_work(
     registration.side_effect = None
     await wait_a_pass(hass, freezer, 301)
     assert alerts.subscription_healthy
+    assert alerts.last_error is None
     registration.side_effect = ApiError("Rejected")
     alerts._subscribed.clear()
     for _ in range(2):
         await wait_a_pass(hass, freezer, 61 if alerts.subscription_healthy else 301)
         assert firebase_issue(hass, entry) is None
     await wait_a_pass(hass, freezer, 301)
+    assert alerts.last_error == "ApiError"
     issue = firebase_issue(hass, entry)
     assert issue is not None
     assert issue.translation_placeholders == {
@@ -862,6 +877,20 @@ async def test_refused_alert_subscriptions_raise_a_repair_until_they_work(
     await wait_a_pass(hass, freezer, 301)
     assert alerts.subscription_healthy
     assert firebase_issue(hass, entry) is None
+
+
+@fridge
+async def test_a_refused_sign_in_during_a_sync_shows_in_diagnostics(
+    hass, freezer, cloud_appliance, alerts, push_clients
+):
+    alerts.start()
+    await hass.async_block_till_done()
+    assert alerts.subscription_healthy
+    cloud_appliance.client.alert_registration.side_effect = InvalidAuth("Expired")
+    alerts._subscribed.clear()
+    await wait_a_pass(hass, freezer, 61)
+    assert (alerts.last_error, alerts.subscription_healthy) == ("InvalidAuth", False)
+    assert list(cloud_appliance.entry.async_get_active_flows(hass, {"reauth"}))
 
 
 @fridge

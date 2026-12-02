@@ -230,6 +230,7 @@ class FcmAlerts:
                 )
                 removed = False
             if removed:
+                self.last_error = None
                 return
             try:
                 await asyncio.wait_for(self._stop.wait(), timeout=RETRY_INTERVAL)
@@ -282,7 +283,6 @@ class FcmAlerts:
                             # Stopped during check-in; the socket would only be torn down.
                             return
                         await self.push.start()
-                        self.last_error = None
                         next_sync = 0.0
                     else:
                         token = self.push.credentials["fcm"]["registration"]["token"]
@@ -295,12 +295,15 @@ class FcmAlerts:
                         if problem is None and self.push.is_started():
                             # Only a pass where the listener stayed connected shows recovery.
                             self._failures = 0
+                            self.last_error = None
                             async_report_firebase_alerts(self.hass, self.entry, None)
                         interval = REFRESH_INTERVAL if self.subscription_healthy else RETRY_INTERVAL
                         next_sync = time.monotonic() + interval
                     delay = min(delay, max(1, next_sync - time.monotonic()))
                 # Firebase and appliance requests can fail independently.
                 except InvalidAuth:
+                    self.last_error = "InvalidAuth"
+                    self.subscription_healthy = False
                     self.entry.async_start_reauth(self.hass)
                     return
                 except Exception as error:
@@ -409,6 +412,7 @@ class FcmAlerts:
                 _LOGGER.warning(
                     "Could not subscribe to alerts for %s: %s", coordinator.device["name"], error
                 )
+                self.last_error = type(error).__name__
                 succeeded = False
         if not succeeded:
             self._sync_problem = (
@@ -427,6 +431,9 @@ class FcmAlerts:
             self._subscribed.pop(device_id, None)
             self._save(fcm_registration_ids=ids)
 
+        def failed(_device_id: str, error: ApiError) -> None:
+            self.last_error = type(error).__name__
+
         return await async_remove_alert_subscriptions(
-            self.client, psid, ids.keys() - retain, removed
+            self.client, psid, ids.keys() - retain, removed, failed
         )

@@ -323,7 +323,7 @@ Diagnostics downloads use cached state without contacting Sub-Zero. They omit ac
 | Notification counts | Received, ignored, and invalid appliance notifications since reload (heartbeats are excluded from the received count). |
 | Failed connections and disconnects | Up to the last 10 failed connection attempts and up to the last 10 ended connections, with timestamps and errors. |
 | Rate limits | Up to the last 10 times requests were rate-limited, with timestamps, target, and wait duration. |
-| Firebase | When active: listener connection state, subscription health, alert count, last alert time, last error, and last sync time. |
+| Firebase | When active (or cleaning up subscriptions): listener connection state, subscription health, alert count, last alert time, last error (cleared once alerts work again or cleanup succeeds), and last sync time. |
 | Per-appliance availability and live updates | Whether the appliance is available and whether live updates currently count as established for it (`live_updates_established`). |
 | Per-appliance push and channel errors | Snapshot and partial-update counts, last message times, unexpected state flips in snapshots, and up to the last 10 channel errors. |
 | State verification | Check counts, status reads, and last confirmation time. |
