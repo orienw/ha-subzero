@@ -1983,6 +1983,31 @@ async def test_http_404_on_other_endpoints_keeps_the_status(fault_server, tokens
     assert error.value.status == 404
 
 
+@pytest.mark.parametrize("status", [401, 403])
+async def test_a_refused_signalr_negotiate_is_a_connection_error(
+    aiohttp_server, monkeypatch, socket_enabled, tokens, status
+):
+    async def negotiate_user(request):
+        return web.json_response({"url": origin + "/client/", "accessToken": "token"})
+
+    async def negotiate_transport(request):
+        return web.json_response({}, status=status)
+
+    app = web.Application()
+    app.router.add_post("/signal-r/negotiateUser", negotiate_user)
+    app.router.add_post("/client/negotiate", negotiate_transport)
+    server = await aiohttp_server(app)
+    origin = str(server.make_url("/")).rstrip("/")
+    monkeypatch.setattr(api, "API_BASE", origin)
+    monkeypatch.setattr(api, "SIGNALR_ORIGIN", origin)
+    async with aiohttp.ClientSession() as session:
+        client = api.SubZeroClient(session, "test-key", tokens)
+        with pytest.raises(api.ApiError) as error:
+            await client._connect()
+    assert error.value.status == status
+    assert [failure["error"] for failure in client.failed_connections] == ["ApiError"]
+
+
 async def test_dict_endpoints_reject_a_list_body(api_server, tokens):
     api_server["response"] = [{"id": "test-fridge"}]
     async with aiohttp.ClientSession() as session:

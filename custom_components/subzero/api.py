@@ -708,6 +708,7 @@ class SubZeroClient:
         appliance_command=False,
         list_response=False,
         any_response=False,
+        auth_errors=True,
         headers: dict[str, str] | None = None,
         **kwargs,
     ) -> dict | list:
@@ -725,7 +726,9 @@ class SubZeroClient:
             ) as response:
                 if response.status == 429:
                     await self._handle_rate_limit(response, origin, url)
-                if response.status in (401, 403) or (token_request and response.status == 400):
+                if (auth_errors and response.status in (401, 403)) or (
+                    token_request and response.status == 400
+                ):
                     raise InvalidAuth("Sub-Zero requires a new sign-in.")
                 if appliance_command and (200 <= response.status < 300 or response.status == 500):
                     if (decoded := await _decode_command_response(response)) is not None:
@@ -1071,6 +1074,9 @@ class SubZeroClient:
         transport = await self._json(
             "POST",
             negotiate,
+            # The SignalR token comes from negotiateUser, which the next connection asks
+            # for again, so a refusal here doesn't need a new sign-in.
+            auth_errors=False,
             headers={
                 **headers,
                 "X-Requested-With": "FlutterHttpClient",
