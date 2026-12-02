@@ -11,6 +11,8 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.entity import EntityDescription
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.temperature import display_temp
+from homeassistant.util.unit_conversion import TemperatureConverter
 
 from . import SubZeroConfigEntry
 from .controls import (
@@ -134,12 +136,25 @@ class SubZeroClimate(SubZeroEntity, ClimateEntity):
     @property
     def min_temp(self) -> float:
         state = self.coordinator.start_state
-        return (temperature_range(self.entity_description.key, state) or (85, 550))[0]
+        lower = (temperature_range(self.entity_description.key, state) or (85, 550))[0]
+        return min(lower, self._shown(lower))
 
     @property
     def max_temp(self) -> float:
         state = self.coordinator.start_state
-        return (temperature_range(self.entity_description.key, state) or (85, 550))[1]
+        upper = (temperature_range(self.entity_description.key, state) or (85, 550))[1]
+        return max(upper, self._shown(upper))
+
+    def _shown(self, temperature: float) -> float:
+        """A range end as Home Assistant shows it, back in °F.
+
+        Rounded for display in Celsius, an end can fall just outside the range, and
+        Home Assistant before 2026.12 refuses it when it is sent back.
+        """
+        shown = display_temp(self.hass, temperature, UnitOfTemperature.FAHRENHEIT, self.precision)
+        return TemperatureConverter.convert(
+            shown, self.hass.config.units.temperature_unit, UnitOfTemperature.FAHRENHEIT
+        )
 
     async def async_set_temperature(self, **kwargs) -> None:
         value = kwargs.get(ATTR_TEMPERATURE)

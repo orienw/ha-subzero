@@ -42,7 +42,7 @@ Timestamps that include a UTC offset keep that offset. A timestamp without an of
 
 ## Refrigerators and wine storage
 
-Controls follow each appliance's reported capabilities, limits, and interlocks. Climate entities (**Refrigerator**, **Refrigerator drawer**, **Freezer**, and wine zones) use `cool` mode with a 1°F step and enforce the same limits and interlocks as the corresponding setpoint number controls.
+Controls follow each appliance's reported capabilities, limits, and interlocks. Climate entities (**Refrigerator**, **Refrigerator drawer**, **Freezer**, and wine zones) use `cool` mode with a 1°F step (1°C in Celsius) and enforce the same limits and interlocks as the corresponding setpoint number controls.
 
 | Control | Range, options, and restrictions |
 | --- | --- |
@@ -109,7 +109,7 @@ The **Start oven** button is available only while the cavity is off, **Remote re
 | Control | Range and restrictions |
 | --- | --- |
 | **Oven** (climate setpoint) | **Older E series:** `Bake`, `Roast`, `Bake stone`, `Convection bake`, `Convection roast` 170 to 550°F; `Convection` 120 to 550°F; `Proof` 85 to 110°F; `Dehydrate` 110 to 160°F.<br>**M series, ranges, and newer E/M series:** `Bake`, `Roast`, `Bake stone`, `Convection roast`, `Convection` 200 to 550°F; `Proof` 85 to 110°F; `Dehydrate` 110 to 170°F; `Warm` 140 to 200°F.<br>**Unrecognized series:** 85 to 550°F fallback. |
-| **Probe target temperature** | 120 to 210°F (5°F step). Available only when **Probe in use** is on and the cavity is running or in **Remote ready**. |
+| **Probe target temperature** | 120 to 210°F (5°F step, or 5°C in Celsius). Available only when **Probe in use** is on and the cavity is running or in **Remote ready**. |
 | **Kitchen timer duration** | 0 to 719 minutes (1-minute step). Setting a positive value starts or restarts the timer; setting `0` cancels a running timer or clears a finished one. |
 
 ### Readings, timers, and Gourmet programs

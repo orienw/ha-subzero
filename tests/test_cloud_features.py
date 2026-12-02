@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, Mock, call, patch
 import pytest
 from homeassistant.components.climate import ClimateEntityFeature
 from homeassistant.config_entries import RELOAD_AFTER_UPDATE_DELAY
+from homeassistant.const import UnitOfTemperature
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
@@ -2548,6 +2549,42 @@ async def test_climate_steps_by_one_degree_for_refrigeration_and_five_for_ovens(
     assert hass.states.get("climate.oven_upper_oven").attributes["target_temp_step"] == 5
 
 
+@pytest.mark.parametrize("unit_system", [METRIC_SYSTEM])
+async def test_celsius_setpoints_show_tenths_and_round_to_the_nearest_setpoint(hass, appliances):
+    assert hass.states.get("climate.fridge_refrigerator").attributes["target_temp_step"] == 1
+    assert hass.states.get("climate.oven_upper_oven").attributes["target_temp_step"] == 5
+    entity_id = "number.fridge_refrigerator_setpoint"
+    state = hass.states.get(entity_id)
+    assert (state.state, state.attributes["step"]) == ("3.3", 1)
+    # Sending the shown value back, or repeating one, leaves the setpoint as it is.
+    for value in (3.3, 2.5, 2.5):
+        await hass.services.async_call(
+            "number", "set_value", {"entity_id": entity_id, "value": value}, blocking=True
+        )
+    appliances.client.set_property.assert_awaited_once_with("fridge", "ref_set_temp", 36)
+
+
+async def test_a_celsius_setpoint_number_on_a_fahrenheit_system_shows_tenths(hass, appliances):
+    entity_id = "number.fridge_refrigerator_setpoint"
+    er.async_get(hass).async_update_entity_options(
+        entity_id, "number", {"unit_of_measurement": UnitOfTemperature.CELSIUS}
+    )
+    await hass.async_block_till_done()
+    assert hass.states.get(entity_id).state == "3.3"
+
+
+@pytest.mark.parametrize("unit_system", [METRIC_SYSTEM])
+async def test_climate_accepts_the_celsius_range_ends_it_shows(hass, appliances):
+    fridge = hass.states.get("climate.fridge_refrigerator")
+    assert (fridge.attributes["min_temp"], fridge.attributes["max_temp"]) == (1.1, 7.2)
+    for value, expected in ((1.1, 34), (7.2, 45)):
+        await hass.services.async_call(
+            "climate",
+            "set_temperature",
+            {"entity_id": fridge.entity_id, "temperature": value},
+            blocking=True,
+        )
+        appliances.client.set_property.assert_awaited_with("fridge", "ref_set_temp", expected)
 async def test_running_kitchen_timer_without_an_end_time_shows_its_duration(hass, appliances):
     await appliances.update(
         "oven",

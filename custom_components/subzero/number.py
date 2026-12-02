@@ -153,12 +153,20 @@ class SubZeroDelayOffNumber(_SubZeroNumber):
 
 class SubZeroTemperatureNumber(_SubZeroNumber):
     @property
+    def _celsius(self) -> bool:
+        return self.unit_of_measurement != UnitOfTemperature.FAHRENHEIT
+
+    @property
     def native_value(self) -> int | float | None:
         key = self.entity_description.key
         value = self.coordinator.data.get(key)
         if key.endswith("_probe_set_temp") and value == 0:
             return None
-        return value if is_finite_number(value) else None
+        if not is_finite_number(value):
+            return None
+        # Home Assistant converts to as many decimals as the value has, so a whole °F
+        # setpoint would show in whole degrees Celsius.
+        return float(value) if self._celsius else value
 
     @property
     def native_min_value(self) -> float:
