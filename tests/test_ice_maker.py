@@ -187,13 +187,23 @@ async def test_cancelled_ice_delay_still_refreshes_status(hass, cloud_appliance,
     cloud_appliance.client.set_ice_delay.assert_awaited_once_with("appliance", 3600, 0, False)
 
 
-@pytest.mark.parametrize("error", [InvalidAuth("Expired"), RateLimited(60)])
-async def test_ending_delay_stops_on_authentication_or_rate_limit(cloud_appliance, error):
+@pytest.mark.parametrize(
+    "error",
+    [
+        InvalidAuth("Expired"),
+        RateLimited(60),
+        ApiError("Sub-Zero returned HTTP 401.", status=401),
+        ApiError("Sub-Zero returned HTTP 403.", status=403),
+    ],
+)
+@pytest.mark.parametrize("end_current", [True, False])
+async def test_ice_delay_stops_on_refusal_or_rate_limit(cloud_appliance, error, end_current):
     await cloud_appliance.update({"delay_active": True, "delay_duration": 3600})
     reads = cloud_appliance.client.state.await_count
     cloud_appliance.client.exit_ice_delay.side_effect = error
+    cloud_appliance.client.set_ice_delay.side_effect = error
     with pytest.raises(HomeAssistantError):
-        await cloud_appliance.coordinator.async_set_ice_delay(end_current=True)
+        await cloud_appliance.coordinator.async_set_ice_delay(3600, end_current=end_current)
     assert cloud_appliance.client.state.await_count == reads
 
 

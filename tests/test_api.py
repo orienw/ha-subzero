@@ -291,8 +291,10 @@ async def api_server(aiohttp_server, monkeypatch, socket_enabled):
         status = behavior["status"]
         if status == 429:
             return web.json_response({}, status=429, headers={"Retry-After": "300"})
-        if status == 401 and (behavior["refreshes"] == 0 or behavior.get("reject_refreshed")):
-            return web.json_response({}, status=401)
+        if status in (401, 403) and (
+            behavior["refreshes"] == 0 or behavior.get("reject_refreshed")
+        ):
+            return web.json_response({}, status=status)
         return web.json_response(
             {
                 "devices": [
@@ -378,16 +380,19 @@ async def test_refresh_rejects_changed_account(api_server):
     save.assert_not_awaited()
 
 
+@pytest.mark.parametrize("status", [401, 403])
 @pytest.mark.parametrize("reject_refreshed", [False, True])
 async def test_unauthorized_request_refreshes_then_retries_once(
-    api_server, tokens, reject_refreshed
+    api_server, tokens, status, reject_refreshed
 ):
-    api_server.update(status=401, reject_refreshed=reject_refreshed)
+    api_server.update(status=status, reject_refreshed=reject_refreshed)
     async with aiohttp.ClientSession() as session:
         client = api.SubZeroClient(session, "test-key", tokens)
         if reject_refreshed:
-            with pytest.raises(InvalidAuth):
+            # The sign-in was just renewed, so the refusal asks for no new one.
+            with pytest.raises(api.ApiError) as error:
                 await client.appliances()
+            assert error.value.status == status
         else:
             appliances = await client.appliances()
             assert appliances == [api.Appliance("test-fridge", "Kitchen", "F")]
@@ -395,6 +400,21 @@ async def test_unauthorized_request_refreshes_then_retries_once(
     assert api_server["refreshes"] == 1
     assert len(api_server["requests"]) == 2
     assert api_server["requests"][0] != api_server["requests"][1]
+
+
+async def test_a_request_refused_after_a_renewal_does_not_renew_again(api_server, tokens):
+    api_server.update(status=403, reject_refreshed=True)
+    async with aiohttp.ClientSession() as session:
+        client = api.SubZeroClient(session, "test-key", tokens)
+        for _ in range(2):
+            with pytest.raises(api.ApiError):
+                await client.appliances()
+        assert api_server["refreshes"] == 1
+        assert len(api_server["requests"]) == 3
+        client._refreshed_at -= api.REFUSED_RENEWAL_INTERVAL
+        with pytest.raises(api.ApiError):
+            await client.appliances()
+    assert api_server["refreshes"] == 2
 
 
 async def test_stale_unauthorized_reply_reuses_refreshed_token(api_server, tokens):
@@ -413,7 +433,7 @@ async def test_stale_unauthorized_reply_reuses_refreshed_token(api_server, token
                     if len(calls) == 1:
                         first_started.set()
                         await release_first.wait()
-                    raise InvalidAuth("Expired")
+                    raise api.ApiError("Sub-Zero returned HTTP 401.", status=401)
             return await request(method, url, **kwargs)
 
         client._json = delayed_request

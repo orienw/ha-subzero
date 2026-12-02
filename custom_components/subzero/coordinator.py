@@ -741,6 +741,9 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
                     except RateLimited:
                         raise
                     except ApiError as error:
+                        if error.status in (401, 403):
+                            # Refused even after renewing the sign-in, so a resend would be too.
+                            raise
                         command_error = error
                     else:
                         acknowledged = True
@@ -811,8 +814,9 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
                     )
             except RateLimited:
                 raise
-            except ApiError:
-                await self.async_refresh()
+            except ApiError as error:
+                if error.status not in (401, 403):
+                    await self.async_refresh()
                 raise
             await self.async_refresh()
 

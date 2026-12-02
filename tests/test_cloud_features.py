@@ -1301,6 +1301,22 @@ async def test_failed_timer_dismiss_is_not_success(hass, appliances, domain, ser
     assert appliances.client.set_property.await_count == 3
 
 
+@pytest.mark.parametrize("status", [401, 403])
+async def test_a_refused_control_fails_at_once_without_a_sign_in_prompt(hass, appliances, status):
+    appliances.client.set_property.side_effect = ApiError(
+        f"Sub-Zero returned HTTP {status}.", status=status
+    )
+    with pytest.raises(HomeAssistantError, match=f"HTTP {status}"):
+        await hass.services.async_call(
+            "number",
+            "set_value",
+            {"entity_id": "number.fridge_refrigerator_setpoint", "value": 36},
+            blocking=True,
+        )
+    assert appliances.client.set_property.await_count == 1
+    assert not hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+
+
 async def hang(device_id, key, value):
     await asyncio.Event().wait()
 
@@ -2376,17 +2392,22 @@ async def test_active_faults_sensor_counts_active_records_and_caches_metadata(ha
     ]
 
 
+@pytest.mark.parametrize(
+    "error", [ApiError("Disconnected"), ApiError("Sub-Zero returned HTTP 401.", status=401)]
+)
 async def test_active_faults_sensor_distinguishes_fetch_failure_from_an_empty_list(
-    hass, appliances
+    hass, appliances, error
 ):
     entity_id = "sensor.fridge_active_faults"
     assert hass.states.get(entity_id).state == "0"
     assert hass.states.get(entity_id).attributes["faults"] == []
     coordinator = appliances.entry.runtime_data.fault_coordinators["fridge"]
-    appliances.client.appliance_faults = AsyncMock(side_effect=ApiError("Disconnected"))
+    appliances.client.appliance_faults = AsyncMock(side_effect=error)
     await coordinator.async_refresh()
     await hass.async_block_till_done()
     assert hass.states.get(entity_id).state == "unavailable"
+    assert hass.states.get("sensor.fridge_refrigerator_display_temperature").state == "37"
+    assert not hass.config_entries.flow.async_progress_by_handler(DOMAIN)
     appliances.client.appliance_faults = AsyncMock(return_value=[])
     await coordinator.async_refresh()
     await hass.async_block_till_done()

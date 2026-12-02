@@ -116,7 +116,7 @@ The action waits for a fresh status read and for the updated state to reach Home
 - **A control is unavailable or refuses changes:** Check the appliance interlocks under "Using the controls" above, such as **Remote Ready** on ovens and dishwashers, **Max ice** on freezers, and **Manual** crisper temperature mode. While live updates are not established for an appliance, controls also read status first and refuse changes if that read fails.
 - **An appliance is missing:** Confirm the model is cloud-connected (see "What it supports" above), and open **Configure** to make sure it is checked.
 - **Repair says "Firebase appliance alerts aren't working":** This appears after three consecutive failures. Firebase alerts use a separate channel from regular appliance updates, and the repair clears automatically once alerts succeed again. To stop trying, turn off **Firebase appliance alerts** in **Configure**.
-- **Home Assistant asks you to sign in again:** Your renewable account tokens expired or were rejected. Follow Home Assistant's re-authentication prompt to sign in again.
+- **Home Assistant asks you to sign in again:** Your saved sign-in could not be renewed or was rejected by the sign-in service. Follow Home Assistant's re-authentication prompt to sign in again.
 
 ### Reporting a bug
 

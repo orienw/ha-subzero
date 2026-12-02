@@ -38,6 +38,8 @@ PING_INTERVAL = 15
 # Seconds before trying a full live-update service again, randomized up to double.
 CONNECTION_LIMIT_RETRY = 120
 CHANNEL_REOPEN_INTERVAL = 30 * 60
+# Seconds after renewing the sign-in during which a refused request doesn't renew it again.
+REFUSED_RENEWAL_INTERVAL = 60
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -636,6 +638,7 @@ class SubZeroClient:
             self.tokens["expires_at"] = 0
         self.on_tokens = on_tokens
         self._refresh_lock = asyncio.Lock()
+        self._refreshed_at = -math.inf
         # Sub-Zero's API and its SignalR service limit requests separately.
         self._retry_at: dict[URL, float] = {}
         self.push_connected = False
@@ -711,7 +714,6 @@ class SubZeroClient:
         appliance_command=False,
         list_response=False,
         any_response=False,
-        auth_errors=True,
         headers: dict[str, str] | None = None,
         **kwargs,
     ) -> dict | list:
@@ -729,9 +731,7 @@ class SubZeroClient:
             ) as response:
                 if response.status == 429:
                     await self._handle_rate_limit(response, origin, url)
-                if (auth_errors and response.status in (401, 403)) or (
-                    token_request and response.status == 400
-                ):
+                if token_request and response.status in (400, 401, 403):
                     raise InvalidAuth("Sub-Zero requires a new sign-in.")
                 if appliance_command and (200 <= response.status < 300 or response.status == 500):
                     if (decoded := await _decode_command_response(response)) is not None:
@@ -748,7 +748,11 @@ class SubZeroClient:
 
     async def refresh(self, *, rejected_token: str | None = None) -> None:
         async with self._refresh_lock:
-            if self.tokens["expires_at"] > time.time() + 300 and self._api_token != rejected_token:
+            if self.tokens["expires_at"] > time.time() + 300 and (
+                self._api_token != rejected_token
+                # A request refused right after a renewal won't do better with another.
+                or time.monotonic() - self._refreshed_at < REFUSED_RENEWAL_INTERVAL
+            ):
                 return
             data = await self._json(
                 "POST",
@@ -765,6 +769,7 @@ class SubZeroClient:
             if updated["user_id"].lower() != self.tokens["user_id"].lower():
                 raise InvalidAuth("Sub-Zero refreshed a different account.")
             self.tokens = updated
+            self._refreshed_at = time.monotonic()
             if self.on_tokens:
                 await self.on_tokens(dict(updated))
 
@@ -791,8 +796,14 @@ class SubZeroClient:
             return await self._json(
                 method, API_BASE + path, headers=headers, list_response=list_response, **kwargs
             )
-        except InvalidAuth:
+        except ApiError as error:
+            if error.status not in (401, 403):
+                raise
+            # Retry once with a renewed sign-in. Only a refused renewal asks for a new
+            # sign-in; a refusal after renewing is this request's own error.
             await self.refresh(rejected_token=token)
+            if self._api_token == token:
+                raise
         headers["Authorization"] = "Bearer " + self._api_token
         headers["Userid"] = user_id or self.tokens["api_user_id"]
         return await self._json(
@@ -1079,9 +1090,6 @@ class SubZeroClient:
         transport = await self._json(
             "POST",
             negotiate,
-            # The SignalR token comes from negotiateUser, which the next connection asks
-            # for again, so a refusal here doesn't need a new sign-in.
-            auth_errors=False,
             headers={
                 **headers,
                 "X-Requested-With": "FlutterHttpClient",
