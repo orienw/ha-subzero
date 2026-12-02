@@ -48,7 +48,7 @@ Temperatures are shown and controlled in your preferred Home Assistant unit. Set
 
 [![Open this repository in the Marketplace or HACS](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=orienw&repository=ha-subzero&category=integration)
 
-On Home Assistant 2026.11 or newer, open **Settings → Marketplace**, search for **Sub-Zero**, and install it. On earlier versions, open **HACS**, search for **Sub-Zero**, and download it.
+This integration is listed in the default Home Assistant Marketplace and HACS catalog, so no custom repository is needed. On Home Assistant 2026.11 or newer, open **Settings → Marketplace**, search for **Sub-Zero**, and install it. On earlier versions, open **HACS**, search for **Sub-Zero**, and download it.
 
 **Manual installation:** Copy `custom_components/subzero` into your Home Assistant `custom_components` folder and restart Home Assistant.
 <!-- ha-marketplace:exclude-end -->
