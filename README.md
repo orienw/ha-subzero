@@ -32,7 +32,7 @@ Entities are created automatically from what each appliance reports, and new ent
 
 Every appliance also includes an **Active faults** diagnostic sensor (refreshed every 30 minutes while Home Assistant polling is enabled) and an **Appliance event** entity for alerts, plus a **Wi-Fi signal** sensor when the appliance reports signal strength.
 
-Temperatures are shown and controlled in your preferred Home Assistant unit. Because appliances accept whole-degree Fahrenheit setpoints, Celsius values may be rounded.
+Temperatures are shown and controlled in your preferred Home Assistant unit. Setpoints set from Home Assistant are rounded to whole degrees Fahrenheit (or to 5°F steps for oven and probe targets set in Fahrenheit).
 
 **Appliances that will not appear:** Models that [cannot connect to Sub-Zero's cloud](https://www.subzero-wolf.com/assistance/answers/multi-brand/sub-zero-group-owners-app-cannot-find-appliance) (including Wolf convection steam ovens, speed ovens, microwaves, and cooktops) cannot be added to Home Assistant.
 

@@ -23,6 +23,7 @@ from .controls import (
     is_finite_number,
     is_int,
     probe_setpoint_enabled,
+    setpoint_value,
     supports_control,
     temperature_range,
     timer_minutes,
@@ -155,6 +156,9 @@ class SubZeroTemperatureNumber(_SubZeroNumber):
     @property
     def _celsius(self) -> bool:
         return self.unit_of_measurement != UnitOfTemperature.FAHRENHEIT
+
+    def _encode_value(self, value: float) -> int:
+        return setpoint_value(self.entity_description.key, value, self._celsius)
 
     @property
     def native_value(self) -> int | float | None:

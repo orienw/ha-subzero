@@ -30,7 +30,14 @@ When an appliance later reports a second oven cavity, wine zone, or kitchen time
 
 ### Temperatures
 
-Home Assistant displays temperatures and accepts setpoints in your preferred unit. Because appliances accept whole-degree Fahrenheit setpoints, Celsius requests can be rounded.
+Home Assistant displays temperatures and accepts setpoints in your preferred unit. Setpoints set from Home Assistant are sent as the nearest whole degree Fahrenheit, except oven and probe targets set in Fahrenheit, which are sent in 5°F steps (for example, 352°F is sent as 350°F, while 200°C is sent as 392°F and reads back as 200.0°C).
+
+When using Celsius:
+
+- Setpoint number entities display tenths of a degree.
+- Setpoint numbers and climate entities step by 1°C for refrigeration and wine storage and 5°C for ovens and probes. Step controls reach only the Fahrenheit setpoints those steps round to; any whole-degree Fahrenheit setpoint in range can still be set directly with a Celsius value that rounds to it.
+- Climate entities accept the rounded Celsius range limits they display.
+- A setpoint number entity whose own unit is set to Celsius on a Fahrenheit system uses the same tenths-of-a-degree display, Celsius step size, and whole-degree Fahrenheit rounding (including for probe targets).
 
 Temperature units for each appliance are read at startup and on reload. If the appliance list is temporarily unreachable, the integration uses the last saved unit. If an appliance's temperature unit is unknown, its non-temperature entities still work normally while temperature entities are omitted.
 
@@ -96,7 +103,7 @@ Changing a cavity's cooking mode or temperature requires the cavity to be runnin
 
 The **Cooking mode** selector lists the modes offered for the reported oven series and cavity (for example, `Convection bake` appears on older E series ovens, which lack `Warm`, while some lower cavities omit `Convection`, `Dehydrate`, or `Bake stone`). Manual-only modes appear in the selector only while the cavity is actively running in that mode so the entity can reflect the current state. Selecting `Off` turns the cavity off. Unknown mode codes cannot be selected.
 
-Each cavity's climate entity supports `off` and `heat` modes with a 5°F step, and reports `hvac_action` as `off`, `preheating`, or `heating` from the cavity's **Cooking** and **Preheated** states (it reports no action while preheated status is unreported). Modes without an adjustable temperature (`Broil`, `Convection broil`, and `Self clean`) omit target-temperature control while keeping on/off controls. Each cavity can also expose an **Oven light** switch.
+Each cavity's climate entity supports `off` and `heat` modes with a 5°F step (5°C in Celsius), and reports `hvac_action` as `off`, `preheating`, or `heating` from the cavity's **Cooking** and **Preheated** states (it reports no action while preheated status is unreported). New oven and probe targets set in Fahrenheit from Home Assistant are sent in 5°F steps, with in-between values rounded to the nearest step; targets set in Celsius are sent as the nearest whole degree Fahrenheit (**Start oven** keeps a compatible target already reported by the oven unchanged). Modes without an adjustable temperature (`Broil`, `Convection broil`, and `Self clean`) omit target-temperature control while keeping on/off controls. Each cavity can also expose an **Oven light** switch.
 
 How remote start works depends on the oven series:
 
