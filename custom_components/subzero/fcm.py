@@ -5,6 +5,7 @@ import copy
 import logging
 import re
 import secrets
+import ssl
 import time
 import uuid
 from collections.abc import Callable, Iterable
@@ -86,6 +87,16 @@ class PushClient(FcmPushClient):
     unpadded value raises. That stops the client before the message is
     acknowledged, and the server sends the message again on every reconnect.
     """
+
+    @staticmethod
+    async def _open_connection(
+        host: str, port: int, ssl_context: ssl.SSLContext
+    ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+        # The server leaves a TLS close unanswered, and asyncio waits 30 s for the
+        # answer by default, which holds up every stop and reload.
+        return await asyncio.open_connection(
+            host=host, port=port, ssl=ssl_context, ssl_shutdown_timeout=1
+        )
 
     def _handle_data_message(self, msg) -> None:
         try:

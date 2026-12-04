@@ -234,6 +234,15 @@ async def test_push_client_reads_every_message_the_library_can(crypto_key, encry
         assert received == [{"data": {"deviceId": "appliance"}}]
 
 
+async def test_push_client_does_not_wait_long_for_its_connection_to_close(monkeypatch):
+    opened = AsyncMock(return_value=(None, None))
+    monkeypatch.setattr(asyncio, "open_connection", opened)
+    credentials, _ = encrypted_message()
+    # The library connects through the method this client replaces.
+    assert await push_client(PushClient, credentials, [])._connect()
+    assert opened.await_args.kwargs["ssl_shutdown_timeout"] == 1
+
+
 async def test_push_client_keeps_the_library_reading_when_it_works():
     credentials, message = encrypted_message(padded=True)
     header = message.app_data[0]
