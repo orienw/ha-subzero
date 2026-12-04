@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Sign in to Sub-Zero",
-        "description": "Use the email and password for your Sub-Zero Group Owner account. Your password is used to sign in and is not saved.",
+        "description": "Use the email and password for your Sub-Zero Group Owner account. Your password is used to sign in and is not saved. Sub-Zero ends each sign-in after 90 days, so Home Assistant will ask you to sign in again.",
         "data": {"username": "Email", "password": "Password"}
       },
       "mfa_challenge": {
