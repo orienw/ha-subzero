@@ -32,7 +32,6 @@ from .const import (
 )
 
 API_BASE = "https://prod.iot.subzero.com"
-SIGNALR_ORIGIN = "https://sznacasigprod.service.signalr.net"
 SEPARATOR = "\x1e"
 PING_INTERVAL = 15
 # Seconds before trying a full live-update service again, randomized up to double.
@@ -149,6 +148,19 @@ def token_state(tokens: dict, previous: dict | None = None) -> dict:
     if identity is not None:
         state["id_token"] = identity
     return state
+
+
+def _is_signalr_endpoint(url: str | URL) -> bool:
+    endpoint = URL(url)
+    label, _, domain = (endpoint.raw_host or "").partition(".")
+    return (
+        endpoint.scheme == "https"
+        and endpoint.port == 443
+        and endpoint.user is None
+        and endpoint.password is None
+        and bool(label)
+        and domain == "service.signalr.net"
+    )
 
 
 def retry_delay(value: str | None) -> float:
@@ -674,7 +686,7 @@ class SubZeroClient:
         header = response.headers.get("Retry-After")
         if (
             header is None
-            and origin == URL(SIGNALR_ORIGIN)
+            and _is_signalr_endpoint(url)
             and "Connection count reaches limit" in await response.text(errors="replace")
         ):
             # A connection frees up only when another client disconnects,
@@ -1077,10 +1089,11 @@ class SubZeroClient:
             "POST", "/signal-r/negotiateUser", user_id=self.tokens["user_id"]
         )
         try:
-            endpoint = URL(info["url"])
+            url = info["url"]
             access_token = info["accessToken"]
-            if endpoint.origin() != URL(SIGNALR_ORIGIN) or not isinstance(access_token, str):
+            if not _is_signalr_endpoint(url) or not isinstance(access_token, str):
                 raise ValueError
+            endpoint = URL(url)
         except KeyError, TypeError, ValueError:
             raise ApiError("Sub-Zero returned an unexpected notification endpoint.") from None
         headers = {"Authorization": "Bearer " + access_token}

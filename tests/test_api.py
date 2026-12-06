@@ -23,6 +23,7 @@ from custom_components.subzero.const import (
     WRITABLE_INTEGER_KEYS,
 )
 from custom_components.subzero.controls import supports_control
+from tests.common import allow_signalr_server
 
 from .conftest import make_tokens
 
@@ -527,7 +528,7 @@ async def test_only_a_full_signalr_service_is_tried_again_soon(
         apps[name].router.add_post("/accepted", accept)
     servers = {name: await aiohttp_server(app) for name, app in apps.items()}
     origins = {name: URL(str(item.make_url("/")).rstrip("/")) for name, item in servers.items()}
-    monkeypatch.setattr(api, "SIGNALR_ORIGIN", str(origins["signalr"]))
+    allow_signalr_server(monkeypatch, origins["signalr"])
     async with aiohttp.ClientSession() as session:
         client = api.SubZeroClient(session, "test-key", tokens)
         with pytest.raises(api.RateLimited) as error:
@@ -552,6 +553,25 @@ async def test_only_a_full_signalr_service_is_tried_again_soon(
             await client._json("POST", origins[server] / "accepted")
         other = "api" if server == "signalr" else "signalr"
         assert await client._json("POST", origins[other] / "accepted") == {}
+
+
+@pytest.mark.parametrize(
+    ("url", "full"),
+    [
+        ("https://another.service.signalr.net:443/client/", True),
+        ("https://user@another.service.signalr.net/client/", False),
+    ],
+)
+async def test_connection_limit_checks_the_request_endpoint(tokens, url, full):
+    session = MagicMock()
+    response = session.request.return_value.__aenter__.return_value
+    response.status = 429
+    response.headers = {}
+    response.text = AsyncMock(return_value="Connection count reaches limit.")
+    client = api.SubZeroClient(session, "test-key", tokens)
+    with pytest.raises(api.RateLimited) as caught:
+        await client._json("POST", url)
+    assert isinstance(caught.value, api.ConnectionLimitReached) is full
 
 
 @pytest.mark.parametrize("offline", [False, True, "recover"])
@@ -639,7 +659,7 @@ async def test_single_signalr_connection_routes_multiple_appliances(
     server = await aiohttp_server(app)
     origin = str(server.make_url("/")).rstrip("/")
     monkeypatch.setattr(api, "API_BASE", origin)
-    monkeypatch.setattr(api, "SIGNALR_ORIGIN", origin)
+    allow_signalr_server(monkeypatch, origin)
     monkeypatch.setattr(api, "PING_INTERVAL", 0.01)
     monkeypatch.setattr(api, "RECONNECT_DELAY", 0.2)
     monkeypatch.setattr("random.uniform", lambda *_: 0)
@@ -726,7 +746,10 @@ async def test_stream_surfaces_channel_errors_without_leaking_tasks(tokens, erro
     session.ws_connect.return_value.__aenter__.return_value = socket
     client = api.SubZeroClient(session, "test-key", tokens)
     client._request = AsyncMock(
-        return_value={"url": api.SIGNALR_ORIGIN + "/client/", "accessToken": "test-signalr"}
+        return_value={
+            "url": "https://test.service.signalr.net/client/",
+            "accessToken": "test-signalr",
+        }
     )
     client._json = AsyncMock(return_value={"connectionToken": "test-connection"})
     client.open_channel = open_channel
@@ -807,7 +830,7 @@ async def test_a_rate_limited_channel_keeps_the_connection_for_the_others(
     server = await aiohttp_server(app)
     origin = str(server.make_url("/")).rstrip("/")
     monkeypatch.setattr(api, "API_BASE", origin)
-    monkeypatch.setattr(api, "SIGNALR_ORIGIN", origin)
+    allow_signalr_server(monkeypatch, origin)
     monkeypatch.setattr(api, "retry_delay", lambda _: 0.5)
     monkeypatch.setattr(api, "RECONNECT_DELAY", 0.01)
     monkeypatch.setattr(api, "PING_INTERVAL", 0.05)
@@ -1140,7 +1163,7 @@ async def test_live_signalr_connection_stays_open_through_channel_reopens(
     server = await aiohttp_server(app)
     origin = str(server.make_url("/")).rstrip("/")
     monkeypatch.setattr(api, "API_BASE", origin)
-    monkeypatch.setattr(api, "SIGNALR_ORIGIN", origin)
+    allow_signalr_server(monkeypatch, origin)
     client = api.SubZeroClient(async_get_clientsession(hass), "test-key", make_tokens(user_id))
 
     async def reopen_after_a_ping():
@@ -1220,7 +1243,7 @@ async def notification_stream(hass, aiohttp_server, monkeypatch, socket_enabled,
     app.router.add_get("/client/", websocket)
     server = await aiohttp_server(app)
     origin = str(server.make_url("/")).rstrip("/")
-    monkeypatch.setattr(api, "SIGNALR_ORIGIN", origin)
+    allow_signalr_server(monkeypatch, origin)
     client = api.SubZeroClient(async_get_clientsession(hass), "test-key", tokens)
     client._request = AsyncMock(
         return_value={"url": origin + "/client/", "accessToken": "test-signalr"}
@@ -1761,11 +1784,36 @@ def notification_socket(tokens):
     session.ws_connect.return_value.__aenter__.return_value = socket
     client = api.SubZeroClient(session, "test-key", tokens)
     client._request = AsyncMock(
-        return_value={"url": api.SIGNALR_ORIGIN + "/client/", "accessToken": "test-signalr"}
+        return_value={
+            "url": "https://test.service.signalr.net/client/",
+            "accessToken": "test-signalr",
+        }
     )
     client._json = AsyncMock(return_value={"connectionToken": "test-connection"})
     client.open_channel = AsyncMock()
     return client, socket, session
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://test.service.signalr.net",
+        "https://test.service.signalr.net:8443",
+        "https://user@test.service.signalr.net",
+        "https://:password@test.service.signalr.net",
+        "https://service.signalr.net",
+        "https://.service.signalr.net",
+        "https://one.two.service.signalr.net",
+        "https://test.service.signalr.net.example.test",
+    ],
+)
+async def test_unexpected_notification_endpoint_is_rejected(notification_socket, url):
+    client, _, session = notification_socket
+    client._request.return_value["url"] = url
+    with pytest.raises(api.ApiError, match="unexpected notification endpoint"):
+        await client._connect()
+    client._json.assert_not_awaited()
+    session.ws_connect.assert_not_called()
 
 
 @pytest.mark.parametrize("handshake", [False, True])
@@ -2035,7 +2083,7 @@ async def test_a_refused_signalr_negotiate_is_a_connection_error(
     server = await aiohttp_server(app)
     origin = str(server.make_url("/")).rstrip("/")
     monkeypatch.setattr(api, "API_BASE", origin)
-    monkeypatch.setattr(api, "SIGNALR_ORIGIN", origin)
+    allow_signalr_server(monkeypatch, origin)
     async with aiohttp.ClientSession() as session:
         client = api.SubZeroClient(session, "test-key", tokens)
         with pytest.raises(api.ApiError) as error:

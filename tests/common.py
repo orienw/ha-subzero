@@ -2,6 +2,7 @@
 
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.helpers import entity_registry as er
+from yarl import URL
 
 from custom_components.subzero.api import ApiError, ChannelOpened
 from custom_components.subzero.const import DOMAIN
@@ -21,11 +22,19 @@ except ImportError:  # Home Assistant before 2026.11
 
 __all__ = [
     "MockConfigEntry",
+    "allow_signalr_server",
     "async_capture_events",
     "async_fire_time_changed",
     "offline_entities_still_available",
     "setup_channel_events",
 ]
+
+
+def allow_signalr_server(monkeypatch, origin: str | URL) -> None:
+    monkeypatch.setattr(
+        "custom_components.subzero.api._is_signalr_endpoint",
+        lambda url: URL(url).origin() == URL(origin),
+    )
 
 
 def setup_channel_events(hass, device_ids) -> list[tuple[str, ChannelOpened]]:

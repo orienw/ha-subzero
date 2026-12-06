@@ -34,6 +34,7 @@ from custom_components.subzero.auth import InvalidAuth
 from custom_components.subzero.const import DOMAIN
 from tests.common import (
     MockConfigEntry,
+    allow_signalr_server,
     async_capture_events,
     async_fire_time_changed,
 )
@@ -1413,7 +1414,7 @@ async def test_a_channel_refused_on_a_connection_that_closes_leaves_the_applianc
     app = web.Application()
     app.router.add_get("/client/", websocket)
     origin = str((await aiohttp_server(app)).make_url("/")).rstrip("/")
-    monkeypatch.setattr("custom_components.subzero.api.SIGNALR_ORIGIN", origin)
+    allow_signalr_server(monkeypatch, origin)
     monkeypatch.setattr("custom_components.subzero.account.RECONNECT_DELAY", 0.01)
     monkeypatch.setattr("custom_components.subzero.coordinator.random.uniform", lambda *_: 0)
     hass.config.units = US_CUSTOMARY_SYSTEM
