@@ -426,6 +426,8 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
             self.async_update_listeners()
         else:
             self._sign_in_failed = False
+            if not self.last_update_success:
+                _LOGGER.info("%s is available again", self.device["name"])
             super().async_set_updated_data(data)
         _LOGGER.debug("%s state published: %s", self.device["name"], _state_for_log(self.data))
         if (

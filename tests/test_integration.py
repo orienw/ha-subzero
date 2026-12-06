@@ -1170,9 +1170,10 @@ async def test_reconnect_waits_then_recovers_from_push_without_polling(
 
 @pytest.mark.parametrize("stream_error", [False, True])
 async def test_reopened_channel_refreshes_unavailable_state(
-    hass, loaded, monkeypatch, stream_error
+    hass, loaded, monkeypatch, caplog, stream_error
 ):
     entry, client, updates, _, _ = loaded
+    caplog.set_level(logging.INFO, logger="custom_components.subzero.coordinator")
     monkeypatch.setattr("custom_components.subzero.coordinator.random.uniform", lambda *_: 0)
     error = ApiError("Disconnected")
     await updates.put(error if stream_error else ("test-fridge", error))
@@ -1183,6 +1184,7 @@ async def test_reopened_channel_refreshes_unavailable_state(
     assert hass.states.get("binary_sensor.kitchen_refrigerator_door").state == (
         "off" if stream_error else "unavailable"
     )
+    assert "Kitchen is available again" not in caplog.messages
     client.state.return_value = {
         **client.state.return_value,
         "appliance_model": "ANOTHER-MODEL",
@@ -1205,6 +1207,12 @@ async def test_reopened_channel_refreshes_unavailable_state(
     await hass.async_block_till_done()
     assert hass.states.get("binary_sensor.kitchen_refrigerator_door").state == "off"
     assert client.state.await_count == 2
+    recovered = (
+        "custom_components.subzero.coordinator",
+        logging.INFO,
+        "Kitchen is available again",
+    )
+    assert caplog.record_tuples.count(recovered) == (0 if stream_error else 1)
 
 
 async def test_stream_loss_does_not_restore_an_offline_appliance(hass, oven_loaded):
