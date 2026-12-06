@@ -27,12 +27,11 @@ jobs:
       # integration files must sit at the root of the archive.
       - name: Build the zip
         run: git archive --format=zip -o ha_subzero.zip HEAD:custom_components/subzero
-      # A new tag gets a draft release for the notes. A moved tag replaces
-      # the zip on its existing release.
+      # A new tag gets a draft for the notes. Only drafts and prereleases can replace the zip.
       - name: Upload zip to release
         run: |
-          if gh release view "$TAG" > /dev/null 2>&1; then
-            gh release upload "$TAG" ha_subzero.zip --clobber
+          if clobber=$(gh release view "$TAG" --json isDraft,isPrerelease --jq '.isDraft or .isPrerelease' 2>/dev/null); then
+            gh release upload "$TAG" ha_subzero.zip --clobber="$clobber"
           else
             flags=(--draft --verify-tag --title "$TAG" --notes "")
             if [[ "$TAG" == *b* ]]; then
