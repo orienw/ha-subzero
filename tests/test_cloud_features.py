@@ -262,6 +262,23 @@ async def test_cloud_feature_discovery_does_not_send_controls(hass, appliances):
     appliances.client.set_property.assert_not_called()
 
 
+async def test_filter_percentages_and_display_temperatures_support_statistics(hass, appliances):
+    keys = (
+        "air_filter_pct_remaining",
+        "water_filter_pct_remaining",
+        *(f"{zone}_display_temp" for zone in ("ref", "ref2", "frz", "crisp", "wine", "wine2")),
+    )
+    await appliances.update("fridge", dict.fromkeys(keys, 40))
+    registry = er.async_get(hass)
+    for key in keys:
+        entity_id = registry.async_get_entity_id("sensor", DOMAIN, f"fridge_{key}")
+        assert hass.states.get(entity_id).attributes["state_class"] == "measurement"
+    assert (
+        "state_class"
+        not in hass.states.get("sensor.fridge_water_filter_capacity_remaining").attributes
+    )
+
+
 async def test_air_filter_reset_keeps_reported_life_until_it_changes(hass, appliances):
     entity_id = "button.fridge_reset_air_filter"
     assert hass.states.get(entity_id) is None

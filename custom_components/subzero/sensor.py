@@ -149,12 +149,14 @@ DESCRIPTIONS = (
         key="air_filter_pct_remaining",
         name="Air filter remaining",
         native_unit_of_measurement=PERCENTAGE,
+        state_class=SensorStateClass.MEASUREMENT,
         icon="mdi:air-filter",
     ),
     SensorEntityDescription(
         key="water_filter_pct_remaining",
         name="Water filter remaining",
         native_unit_of_measurement=PERCENTAGE,
+        state_class=SensorStateClass.MEASUREMENT,
         icon="mdi:water",
     ),
     SensorEntityDescription(
@@ -205,6 +207,7 @@ DESCRIPTIONS = (
             name=name,
             device_class=SensorDeviceClass.TEMPERATURE,
             native_unit_of_measurement=UnitOfTemperature.FAHRENHEIT,
+            state_class=SensorStateClass.MEASUREMENT,
         )
         for key, name in (
             ("ref_display_temp", "Refrigerator display temperature"),
