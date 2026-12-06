@@ -43,11 +43,16 @@ class MfaCallTimeout(LoginError):
 
 
 class LoginRateLimited(LoginError):
-    """The sign-in service rate-limited verification attempts."""
+    """Wait before trying to sign in again."""
 
 
 class LoginChallenge(LoginError):
     """The sign-in journey requires another form step."""
+
+
+def _raise_if_rate_limited(status: int | str | None) -> None:
+    if status in (429, "429"):
+        raise LoginRateLimited("Sub-Zero temporarily limited sign-in requests.")
 
 
 def page_variable(page: str, name: str) -> dict:
@@ -156,6 +161,7 @@ class SubZeroLogin:
             data=data,
             allow_redirects=False,
         ) as response:
+            _raise_if_rate_limited(response.status)
             if response.status != 200:
                 raise LoginError(f"Sub-Zero's sign-in form returned HTTP {response.status}.")
             try:
@@ -164,6 +170,7 @@ class SubZeroLogin:
                 raise LoginError("Sub-Zero returned an invalid sign-in response.") from None
         if not isinstance(result, dict):
             raise LoginError("Sub-Zero returned an invalid sign-in response.")
+        _raise_if_rate_limited(result.get("status"))
         return result
 
     async def _post_form(self, data: dict) -> None:
@@ -282,8 +289,6 @@ class SubZeroLogin:
                 self.mfa_requested_at = time.monotonic()
                 self.mfa_attempts = 0
                 return
-            if status == "429":
-                raise LoginRateLimited("Sub-Zero rate-limited MFA verification requests.")
             if status == "448":
                 raise LoginError("The phone number on record with Sub-Zero is unreachable.")
             raise LoginError("Sub-Zero could not start phone verification.")
@@ -327,8 +332,6 @@ class SubZeroLogin:
                 if self._mfa_verification_expired():
                     raise MfaCallTimeout("The verification code expired. Request a new code.")
                 raise InvalidVerificationCode("Sub-Zero did not accept the verification code.")
-            if status == "429":
-                raise LoginRateLimited("Sub-Zero rate-limited MFA verification requests.")
             if status != "200":
                 raise LoginError("Sub-Zero could not validate the verification code.")
             return await self._confirm(remember_me=False)
@@ -410,6 +413,7 @@ class SubZeroLogin:
             async with self.session.get(
                 url, headers=LOGIN_HEADERS, allow_redirects=False
             ) as response:
+                _raise_if_rate_limited(response.status)
                 if response.status in (301, 302, 303, 307, 308):
                     location = response.headers.get("Location")
                     if not location:
@@ -440,6 +444,7 @@ class SubZeroLogin:
             timeout=self.session.timeout,
             allow_redirects=False,
         ) as response:
+            _raise_if_rate_limited(response.status)
             if response.status in (400, 401, 403):
                 raise InvalidAuth("Sub-Zero did not accept the authorization code.")
             if response.status != 200:

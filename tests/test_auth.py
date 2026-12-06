@@ -11,6 +11,7 @@ from aiohttp import web
 from homeassistant.helpers.aiohttp_client import async_create_clientsession, async_get_clientsession
 
 from custom_components.subzero import auth
+from custom_components.subzero.const import DOMAIN
 
 
 @pytest.fixture
@@ -210,6 +211,54 @@ async def test_password_login_through_the_b2c_form(login_server, login_client):
     assert tokens["refresh_token"] == "test-refresh"
     assert login_server["exchanged"]
     assert "password" not in tokens
+
+
+@pytest.fixture
+def start_login_flow(hass, login_client, enable_custom_integrations, monkeypatch):
+    monkeypatch.setattr(
+        "custom_components.subzero.config_flow.SubZeroLogin", lambda *_: login_client
+    )
+
+    async def start():
+        return await hass.config_entries.flow.async_init(
+            DOMAIN,
+            context={"source": "user"},
+            data={"username": "owner@example.test", "password": "test-only-password"},
+        )
+
+    return start
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/authorize",
+        "/policy/SelfAsserted",
+        "/token",
+        "/policy/SelfAsserted/DisplayControlAction/vbeta/captchaControlChallengeCode/GetChallenge",
+    ],
+)
+async def test_rate_limited_sign_in_shows_the_wait_message(start_login_flow, login_server, path):
+    if path.endswith("/GetChallenge"):
+        login_server["failure"] = "phonefactor"
+    login_server.update(response_path=path, response_body="", response_status=429)
+    result = await start_login_flow()
+    assert result["step_id"] == "user"
+    assert result["errors"] == {"base": "rate_limited"}
+
+
+async def test_rate_limited_call_poll_shows_the_wait_message(hass, start_login_flow, login_server):
+    login_server.update(failure="phonefactor", captcha_required=False, call_poll_statuses=[429])
+    result = await start_login_flow()
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"method": "dialphone"}
+    )
+    assert result["step_id"] == "mfa_call"
+    await hass.async_block_till_done()
+    result = await hass.config_entries.flow.async_configure(result["flow_id"])
+    assert result["step_id"] == "mfa_challenge"
+    assert result["errors"] == {"base": "rate_limited"}
+    assert login_server["call_polls"] == 1
 
 
 async def test_login_headers_override_home_assistant_through_redirects(
