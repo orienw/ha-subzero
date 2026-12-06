@@ -2354,6 +2354,44 @@ async def test_device_diagnostics_select_only_the_requested_appliance(hass, appl
     assert appliances.client.state.await_count == 3
 
 
+@pytest.mark.parametrize("code", [105, 217, 305, 400])
+async def test_active_faults_refresh_once_for_new_alerts(hass, freezer, appliances, code):
+    faults = appliances.client.appliance_faults
+    faults.reset_mock()
+    timestamp = dt_util.utcnow().isoformat()
+    faults.return_value = [ApplianceFault("TEST", 1, True, timestamp, None)]
+    alert = {"notif_type": code, "notif_seq": 1, "timestamp": timestamp}
+    await appliances.update("fridge", {"notifs": [alert, {**alert, "notif_seq": 2}]})
+    freezer.tick(10)
+    async_fire_time_changed(hass, dt_util.utcnow())
+    await hass.async_block_till_done()
+    faults.assert_awaited_once_with("fridge")
+    assert hass.states.get("sensor.fridge_active_faults").state == "1"
+
+    await appliances.update("fridge", {"notifs": [alert, {**alert, "notif_type": 101}]})
+    freezer.tick(10)
+    async_fire_time_changed(hass, dt_util.utcnow())
+    await hass.async_block_till_done()
+    faults.assert_awaited_once_with("fridge")
+
+
+@pytest.mark.parametrize("disable_polling", [False, True])
+async def test_service_required_changes_refresh_faults(hass, freezer, appliances, disable_polling):
+    faults = appliances.client.appliance_faults
+    faults.reset_mock()
+    coordinator = appliances.entry.runtime_data.coordinators["dishwasher"]
+    await appliances.update("dishwasher", {"service_required": True})
+    if disable_polling:
+        hass.config_entries.async_update_entry(appliances.entry, pref_disable_polling=True)
+    for required, reads in ((True, 1), (False, 2), (False, 2)):
+        appliances.states["dishwasher"]["service_required"] = required
+        await coordinator.async_read_status()
+        freezer.tick(10)
+        async_fire_time_changed(hass, dt_util.utcnow())
+        await hass.async_block_till_done()
+        assert faults.await_args_list == ([] if disable_polling else [call("dishwasher")] * reads)
+
+
 async def test_active_faults_sensor_counts_active_records_and_caches_metadata(hass, appliances):
     created = "2026-03-01T12:00:00+00:00"
     await appliances.update("fridge", {"appliance_type": "17.15.1.3"})

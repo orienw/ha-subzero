@@ -4,8 +4,9 @@ import logging
 from datetime import timedelta
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.helpers.debounce import Debouncer
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .api import ApiError, ApplianceFault, RateLimited, SubZeroClient
@@ -36,6 +37,30 @@ class SubZeroFaultsCoordinator(DataUpdateCoordinator[list[ApplianceFault]]):
         self.client = client
         self.appliance = appliance
         self._metadata = metadata
+        self._service_required: bool | None = None
+        self._refresh_on_change = Debouncer(
+            hass, _LOGGER, cooldown=2, immediate=False, function=self._async_refresh_if_polling
+        )
+        entry.async_on_unload(self._refresh_on_change.async_shutdown)
+        entry.async_on_unload(appliance.async_add_event_listener(self._handle_event))
+        entry.async_on_unload(appliance.async_add_listener(self._handle_state))
+
+    @callback
+    def _handle_event(self, event: dict) -> None:
+        if event["code"] in {105, 217, 305, 400}:
+            self._refresh_on_change.async_schedule_call()
+
+    @callback
+    def _handle_state(self) -> None:
+        required = self.appliance.data.get("service_required")
+        if isinstance(required, bool):
+            if self._service_required is not None and self._service_required != required:
+                self._refresh_on_change.async_schedule_call()
+            self._service_required = required
+
+    async def _async_refresh_if_polling(self) -> None:
+        if not self.appliance.entry.pref_disable_polling:
+            await self.async_refresh()
 
     def series_name(self) -> str | None:
         parts = appliance_type(self.appliance.data)

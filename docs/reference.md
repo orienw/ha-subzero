@@ -215,7 +215,7 @@ Not every appliance sends every alert. For ovens, `oven_*` types apply to a sing
 | | Feedback request | `feedback_notification` |
 | | Unrecognized code | `unknown` |
 
-Service required, appliance fault, and feedback request alerts are not delivered via Firebase subscriptions; they arrive only through live updates or notification history.
+Service required, appliance fault, and feedback request alerts are not delivered via Firebase subscriptions; they arrive only through live updates or notification history. When a fault or service-required alert arrives while Home Assistant polling is enabled, the integration refreshes the appliance's **Active faults** sensor shortly afterward. To include fault text in an automation, trigger on **Active faults** rather than on the **Appliance event** entity, since the event fires before the fault list finishes refreshing (see [Diagnostic sensors](#diagnostic-sensors)).
 
 ### History, deduplication, and clock behavior
 
@@ -278,7 +278,7 @@ Changing **State check interval** or **Firebase appliance alerts** in **Configur
 
 - **Periodic state checks:** Off by default (**No periodic checks**). **Configure** offers 1-, 2-, 5-, and 10-minute intervals, staggered across selected appliances. Incoming live updates do not postpone scheduled checks. With **No periodic checks**, a missed update can leave a value stale until the appliance reports that property again, though alert follow-up and recovery reads still run.
 - **Alert follow-up reads:** When a new appliance alert arrives, the integration runs brief follow-up status checks while a door, timer, or wash cycle remains active so missed state changes catch up promptly. Ordinary state changes do not start follow-up reads.
-- **Home Assistant polling option:** Turning off Home Assistant's **Enable polling for updates** system option pauses periodic state checks, automatic one-minute outage checks, alert follow-up reads, and 30-minute **Active faults** refreshes.
+- **Home Assistant polling option:** Turning off Home Assistant's **Enable polling for updates** system option pauses periodic state checks, automatic one-minute outage checks, alert follow-up reads, and automatic **Active faults** refreshes (both the 30-minute schedule and refreshes triggered by fault alerts or **Service required** changes).
 
 During cloud or connection issues, availability behaves as follows:
 
@@ -304,7 +304,7 @@ Control commands follow these rules:
 Enabled by default:
 
 - **Wi-Fi signal** (created when reported): signal strength in dBm.
-- **Active faults** (created on every appliance): state is the count of active faults; the `faults` attribute lists each active fault with `code` and `description` (when reported), `severity`, `created`, and (when available) `title` and `resolution_steps`. The `faults` attribute remains on the entity but is excluded from recorder history (the fault count state is still recorded). Refreshes every 30 minutes while Home Assistant polling is enabled.
+- **Active faults** (created on every appliance): state is the count of active faults; the `faults` attribute lists each active fault with `code` and `description` (when reported), `severity`, `created`, and (when available) `title` and `resolution_steps`. The `faults` attribute remains on the entity but is excluded from recorder history (the fault count state is still recorded). While Home Assistant polling is enabled, it refreshes every 30 minutes and shortly after a `fault_notification` or `*_service_required` alert or a change in the appliance's **Service required** state (turning on or off), combining closely spaced triggers into one refresh. For automations that send fault details, trigger on **Active faults** (such as its state rising above `0` or its `faults` attribute changing) rather than on **Appliance event**, because the alert event fires before the follow-up fault refresh completes.
 
 Disabled by default (enable in entity settings when needed):
 

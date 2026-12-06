@@ -30,7 +30,7 @@ Entities are created automatically from what each appliance reports, and new ent
 | [Wolf hoods](docs/reference.md#hoods) | Four-speed fan, task-light brightness and color temperature, halo light, automatic fan sensitivity, delayed shutoff, button tones, control lock, and filter usage |
 | [Cove dishwashers](docs/reference.md#dishwashers) | Cycle and mode selection, remote start and cancel, delayed start, wash options, cycle status and end time, door status, rinse aid, and softener salt |
 
-Every appliance also includes an **Active faults** diagnostic sensor (refreshed every 30 minutes while Home Assistant polling is enabled) and an **Appliance event** entity for alerts, plus a **Wi-Fi signal** sensor when the appliance reports signal strength.
+Every appliance also includes an **Active faults** diagnostic sensor (refreshed every 30 minutes, and shortly after fault alerts or **Service required** changes, while Home Assistant polling is enabled) and an **Appliance event** entity for alerts, plus a **Wi-Fi signal** sensor when the appliance reports signal strength.
 
 Temperatures are shown and controlled in your preferred Home Assistant unit. Setpoints set from Home Assistant are rounded to whole degrees Fahrenheit.
 
@@ -70,7 +70,7 @@ Open **Configure** on the Sub-Zero integration at any time to adjust your setup:
 - **State check interval:** Updates normally arrive live via cloud push, so periodic checks default to **No periodic checks**. You can choose a 1-, 2-, 5-, or 10-minute interval as a safety net to catch missed updates. While live updates are unavailable or waiting to start, the integration automatically checks reachable appliances every minute until live updates are confirmed, regardless of this setting.
 - **Firebase appliance alerts:** Optional and off by default. Turn this on to receive appliance alerts over a separate Firebase notification channel into the same **Appliance event** entity. It delivers alerts only; sensor values still come from appliance status updates.
 
-If you turn off Home Assistant's built-in **Enable polling for updates** system option for this integration, scheduled state checks (including automatic one-minute checks while live updates are unavailable), alert follow-up reads, and 30-minute **Active faults** refreshes are all paused.
+If you turn off Home Assistant's built-in **Enable polling for updates** system option for this integration, scheduled state checks (including automatic one-minute checks while live updates are unavailable), alert follow-up reads, and automatic **Active faults** refreshes are all paused.
 
 ## Using the controls
 
@@ -90,6 +90,8 @@ See the [reference guide](docs/reference.md) for temperature ranges, timers, pro
 Use the **Appliance event** entity to automate on appliance alerts such as doors left open, setpoint changes, wine temperature alerts, expired filters, ice maker clean cycles, oven preheat, probe milestones, finished timers, self-clean completion, and dishwasher cycle or supply warnings. For ordinary door open/close state changes, use the door binary sensor instead.
 
 In automations, match the event entity's `event_type` attribute (for example `refrigerator_door_ajar`, `oven_preheated`, or `dishwasher_complete`). Events also include `code`, `sequence`, `appliance_timestamp`, `source`, and `received_at` attributes. See the reference for [all event types](docs/reference.md#event-types) and [event history and duplicate handling](docs/reference.md#events-and-firebase-alerts).
+
+If an automation needs fault details such as the fault code, description, title, or resolution steps, trigger on the **Active faults** sensor (for example when its count increases or its `faults` attribute changes) rather than on the **Appliance event** entity. Fault and service-required alerts fire on the event entity before the follow-up **Active faults** refresh finishes, so reading **Active faults** immediately from an event-triggered automation can see the previous fault list.
 
 ### Confirming state before sending reminders
 
