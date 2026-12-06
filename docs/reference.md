@@ -331,4 +331,4 @@ Diagnostics downloads use cached state without contacting Sub-Zero. They omit ac
 
 Healthy connection status and message counts do not by themselves prove that every state change was delivered or applied.
 
-Debug logging for `custom_components.subzero` records live updates, status-read timing and results, published state, and connection errors. Logged state values include recognized scalar properties and exclude serial numbers and network identifiers, though appliance names appear in log messages, so review debug logs before sharing them publicly.
+Debug logging for `custom_components.subzero` records live updates, status-read timing and results, published state, and connection errors. Enabling debug logging on the integration in Home Assistant also enables `firebase_messaging` logs when Firebase appliance alerts are in use. Logged state values include recognized scalar properties and exclude serial numbers and network identifiers, though appliance names appear in log messages, so review debug logs before sharing them publicly.

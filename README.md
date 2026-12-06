@@ -124,7 +124,7 @@ The action waits for a fresh status read and for the updated state to reach Home
 
 If an appliance stays unavailable or behaves unexpectedly, capture diagnostics in this order before resetting anything:
 
-1. Enable debug logging for `custom_components.subzero`, reproduce the problem, and note the time.
+1. Enable debug logging on the Sub-Zero integration (or for `custom_components.subzero` in your logger configuration), reproduce the problem, and note the time.
 2. Download diagnostics from the integration or device page **before** requesting a status read, opening the Sub-Zero app, or reloading the integration.
 3. Run **Sub-Zero: Read appliance status**, check whether the appliance is online in the Sub-Zero Group Owner's App, and save the debug logs.
 
