@@ -38,6 +38,7 @@ class SubZeroFaultsCoordinator(DataUpdateCoordinator[list[ApplianceFault]]):
         self.appliance = appliance
         self._metadata = metadata
         self._service_required: bool | None = None
+        self._changed = False
         self._refresh_on_change = Debouncer(
             hass, _LOGGER, cooldown=2, immediate=False, function=self._async_refresh_if_polling
         )
@@ -48,18 +49,26 @@ class SubZeroFaultsCoordinator(DataUpdateCoordinator[list[ApplianceFault]]):
     @callback
     def _handle_event(self, event: dict) -> None:
         if event["code"] in {105, 217, 305, 400}:
-            self._refresh_on_change.async_schedule_call()
+            self._schedule_fault_refresh()
 
     @callback
     def _handle_state(self) -> None:
         required = self.appliance.data.get("service_required")
         if isinstance(required, bool):
             if self._service_required is not None and self._service_required != required:
-                self._refresh_on_change.async_schedule_call()
+                self._schedule_fault_refresh()
             self._service_required = required
 
+    @callback
+    def _schedule_fault_refresh(self) -> None:
+        self._changed = True
+        self._refresh_on_change.async_schedule_call()
+
     async def _async_refresh_if_polling(self) -> None:
-        if not self.appliance.entry.pref_disable_polling:
+        # The debouncer drops a call that comes due while this one runs, so a change
+        # seen during a read is picked up here with another read.
+        while self._changed and not self.appliance.entry.pref_disable_polling:
+            self._changed = False
             await self.async_refresh()
 
     def series_name(self) -> str | None:

@@ -2409,6 +2409,45 @@ async def test_service_required_changes_refresh_faults(hass, freezer, appliances
         assert faults.await_args_list == ([] if disable_polling else [call("dishwasher")] * reads)
 
 
+@pytest.mark.parametrize("change", ["alert", "service_required"])
+async def test_fault_changes_during_a_slow_refresh_are_read_again(
+    hass, freezer, appliances, change
+):
+    faults = appliances.client.appliance_faults
+    faults.reset_mock()
+    faults.return_value = [ApplianceFault("DRAIN", 3, True, dt_util.utcnow().isoformat(), None)]
+    looking_up, release = asyncio.Event(), asyncio.Event()
+
+    async def metadata(code, series):
+        looking_up.set()
+        await release.wait()
+
+    appliances.client.fault_metadata.side_effect = metadata
+    coordinator = appliances.entry.runtime_data.coordinators["dishwasher"]
+    appliances.states["dishwasher"]["service_required"] = True
+    await coordinator.async_read_status()
+    freezer.tick(3)
+    async_fire_time_changed(hass, dt_util.utcnow())
+    await looking_up.wait()
+    faults.return_value = []
+    if change == "alert":
+        coordinator.async_receive_event(dt_util.utcnow(), 1, 400)
+    else:
+        appliances.states["dishwasher"]["service_required"] = False
+        await coordinator.async_read_status()
+    freezer.tick(3)
+    async_fire_time_changed(hass, dt_util.utcnow())
+    release.set()
+    await hass.async_block_till_done()
+    assert faults.await_count == 2
+    assert hass.states.get("sensor.dishwasher_active_faults").state == "0"
+
+    freezer.tick(10)
+    async_fire_time_changed(hass, dt_util.utcnow())
+    await hass.async_block_till_done()
+    assert faults.await_count == 2
+
+
 async def test_active_faults_sensor_counts_active_records_and_caches_metadata(hass, appliances):
     created = "2026-03-01T12:00:00+00:00"
     await appliances.update("fridge", {"appliance_type": "17.15.1.3"})
