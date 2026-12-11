@@ -250,7 +250,12 @@ class SubZeroConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             errors["base"] = self._mfa_error
             self._mfa_error = ""
         login = self._login
-        if user_input is not None:
+        # A challenge shown without its image has nothing to verify, so submitting it
+        # loads a new image instead.
+        image_missing = (
+            login.captcha_required and not login.captcha_solved and not login.captcha_image
+        )
+        if user_input is not None and not image_missing:
             auth_type = user_input.get("method", "onewaysms")
             captcha_code = user_input.get("captcha", "")
             try:
@@ -277,13 +282,14 @@ class SubZeroConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 return await self.async_step_mfa_code()
 
         show_captcha = login.captcha_required and not login.captcha_solved
-        if show_captcha and not login.captcha_image and errors.get("base") != "cannot_connect":
+        if show_captcha and not login.captcha_image:
             try:
                 await login.get_captcha_challenge()
             except LoginRateLimited:
                 errors["base"] = "rate_limited"
             except LoginError, aiohttp.ClientError, TimeoutError:
                 errors["base"] = "cannot_connect"
+        show_captcha = show_captcha and bool(login.captcha_image)
 
         fields: dict = {}
         if show_captcha:
@@ -299,9 +305,7 @@ class SubZeroConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 mode=SelectSelectorMode.LIST,
             )
         )
-        captcha_image = (
-            f"\n\n![CAPTCHA]({login.captcha_image})" if show_captcha and login.captcha_image else ""
-        )
+        captcha_image = f"\n\n![CAPTCHA]({login.captcha_image})" if show_captcha else ""
         return self.async_show_form(
             step_id="mfa_challenge",
             data_schema=vol.Schema(fields),

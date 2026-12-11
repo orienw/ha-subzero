@@ -201,7 +201,7 @@ class SubZeroLogin:
                 raise LoginError("Sub-Zero could not generate a CAPTCHA challenge.")
             challenge_id = result["challengeId"]
             challenge_image = result["challengeString"]
-            if not isinstance(challenge_id, str) or not isinstance(challenge_image, str):
+            if not all(isinstance(part, str) and part for part in (challenge_id, challenge_image)):
                 raise LoginError("Sub-Zero returned an invalid CAPTCHA challenge.")
             header, _, encoded = challenge_image.partition(",")
             if not encoded:

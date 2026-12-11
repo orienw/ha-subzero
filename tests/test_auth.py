@@ -13,6 +13,10 @@ from homeassistant.helpers.aiohttp_client import async_create_clientsession, asy
 from custom_components.subzero import auth
 from custom_components.subzero.const import DOMAIN
 
+CAPTCHA_PATH = (
+    "/policy/SelfAsserted/DisplayControlAction/vbeta/captchaControlChallengeCode/GetChallenge"
+)
+
 
 @pytest.fixture
 async def login_client():
@@ -186,10 +190,7 @@ async def login_server(aiohttp_server, monkeypatch, socket_enabled):
     app.router.add_get("/authorize", authorize)
     app.router.add_post("/policy/SelfAsserted", form)
     app.router.add_get("/policy/api/CombinedSigninAndSignup/confirmed", confirmed)
-    app.router.add_get(
-        "/policy/SelfAsserted/DisplayControlAction/vbeta/captchaControlChallengeCode/GetChallenge",
-        get_captcha,
-    )
+    app.router.add_get(CAPTCHA_PATH, get_captcha)
     app.router.add_post(
         "/policy/SelfAsserted/DisplayControlAction/vbeta/"
         "captchaControlChallengeCode/VerifyChallenge",
@@ -235,11 +236,11 @@ def start_login_flow(hass, login_client, enable_custom_integrations, monkeypatch
         "/authorize",
         "/policy/SelfAsserted",
         "/token",
-        "/policy/SelfAsserted/DisplayControlAction/vbeta/captchaControlChallengeCode/GetChallenge",
+        CAPTCHA_PATH,
     ],
 )
 async def test_rate_limited_sign_in_shows_the_wait_message(start_login_flow, login_server, path):
-    if path.endswith("/GetChallenge"):
+    if path == CAPTCHA_PATH:
         login_server["failure"] = "phonefactor"
     login_server.update(response_path=path, response_body="", response_status=429)
     result = await start_login_flow()
@@ -259,6 +260,55 @@ async def test_rate_limited_call_poll_shows_the_wait_message(hass, start_login_f
     assert result["step_id"] == "mfa_challenge"
     assert result["errors"] == {"base": "rate_limited"}
     assert login_server["call_polls"] == 1
+
+
+@pytest.mark.parametrize(("status", "error"), [(429, "rate_limited"), (503, "cannot_connect")])
+@pytest.mark.parametrize("path", ["wrong_captcha", "back", "call_timeout", "call_error"])
+async def test_captcha_image_failure_can_be_retried(
+    hass, start_login_flow, login_server, path, status, error
+):
+    login_server.update(
+        failure="phonefactor", call_poll_statuses=["449" if path == "call_timeout" else "500"]
+    )
+    result = await start_login_flow()
+    flow_id = result["flow_id"]
+    login_server.update(response_path=CAPTCHA_PATH, response_body="", response_status=status)
+    if path == "wrong_captcha":
+        result = await hass.config_entries.flow.async_configure(
+            flow_id, {"captcha": "WRONG", "method": "onewaysms"}
+        )
+    elif path == "back":
+        await hass.config_entries.flow.async_configure(
+            flow_id, {"captcha": "ABCD", "method": "onewaysms"}
+        )
+        result = await hass.config_entries.flow.async_configure(flow_id, {"code": ""})
+    else:
+        await hass.config_entries.flow.async_configure(
+            flow_id, {"captcha": "ABCD", "method": "dialphone"}
+        )
+        await hass.async_block_till_done()
+        result = await hass.config_entries.flow.async_configure(flow_id)
+
+    def assert_without_image(result):
+        assert result["step_id"] == "mfa_challenge"
+        assert result["errors"] == {"base": error}
+        assert [field.schema for field in result["data_schema"].schema] == ["method"]
+        assert result["description_placeholders"]["captcha_image"] == ""
+
+    assert_without_image(result)
+    before_retry = len(login_server["requests"])
+    result = await hass.config_entries.flow.async_configure(flow_id, {"method": "onewaysms"})
+    assert_without_image(result)
+    del login_server["response_path"]
+    result = await hass.config_entries.flow.async_configure(flow_id, {"method": "onewaysms"})
+    assert [name for name, _ in login_server["requests"][before_retry:]] == [CAPTCHA_PATH] * 2
+    assert result["errors"] == {}
+    assert [field.schema for field in result["data_schema"].schema] == ["captcha", "method"]
+    assert result["description_placeholders"]["captcha_image"]
+    result = await hass.config_entries.flow.async_configure(
+        flow_id, {"captcha": "ABCD", "method": "onewaysms"}
+    )
+    assert result["step_id"] == "mfa_code"
 
 
 async def test_login_headers_override_home_assistant_through_redirects(
@@ -337,6 +387,23 @@ async def test_bad_login_responses_report_connection_failure(
     with pytest.raises(auth.LoginError) as error:
         await login_client.login("owner@example.test", "test-only-password")
     assert type(error.value) is auth.LoginError
+
+
+@pytest.mark.parametrize(("challenge_id", "image"), [("challenge-1", ""), ("", "iVBORw0KGgo=")])
+async def test_incomplete_captcha_reports_connection_failure(
+    start_login_flow, login_server, challenge_id, image
+):
+    login_server.update(
+        failure="phonefactor",
+        response_path=CAPTCHA_PATH,
+        response_status=200,
+        response_body=json.dumps(
+            {"status": "200", "challengeId": challenge_id, "challengeString": image}
+        ),
+    )
+    result = await start_login_flow()
+    assert result["step_id"] == "user"
+    assert result["errors"] == {"base": "cannot_connect"}
 
 
 async def test_phonefactor_sms_login_with_captcha(login_server, login_client):
