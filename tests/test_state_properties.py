@@ -6,12 +6,14 @@ from types import SimpleNamespace
 
 import pytest
 from homeassistant.exceptions import ServiceValidationError
-from hypothesis import HealthCheck, given, settings
+from hypothesis import HealthCheck, example, given, settings
 from hypothesis import strategies as st
 
+from custom_components.subzero.alert_loc_keys import ALERT_LOCATION_KEYS, RANGE_ALERT_LOCATION_KEYS
 from custom_components.subzero.api import ApiError, RateLimited, StateUpdate
 from custom_components.subzero.const import DOMAIN
 from custom_components.subzero.coordinator import SubZeroCoordinator
+from custom_components.subzero.fcm import FcmAlerts
 from custom_components.subzero.state import EventTracker
 from tests.common import MockConfigEntry
 
@@ -155,3 +157,81 @@ def test_only_the_first_copy_of_each_alert_fires(milliseconds, arrivals):
         identity = occurrence, sequence, code
         assert (event is not None) == (identity not in seen)
         seen.add(identity)
+
+
+sync_attempts = st.tuples(
+    st.booleans(),  # status includes the second cavity's setpoint
+    st.sampled_from(["original", "rotated"]),
+    st.sampled_from(
+        [
+            None,
+            "registration reply",
+            "unsubscribe",
+            "unsubscribe reply",
+            "subscribe",
+            "subscribe reply",
+        ]
+    ),
+)
+
+
+@coordinator_settings
+@given(attempts=st.lists(sync_attempts, min_size=1, max_size=8))
+@example(attempts=[(False, "original", None), (True, "original", "subscribe")])
+async def test_successful_alert_sync_restores_all_subscriptions(hass, attempts):
+    oven_keys = {code: key for code, key in ALERT_LOCATION_KEYS.items() if 200 <= code < 300}
+    subscribed = {}
+
+    class Client:
+        push_connected = True
+        token = "original"
+
+        def fail_at(self, step):
+            if self.failure == step:
+                self.failed = True
+                raise ApiError(f"Failed at {step}")
+
+        async def state(self, device_id):
+            state = {"appliance_model": "RANGE", "appliance_type": "1.8.2.5", "cav_set_temp": 350}
+            if self.second_cavity:
+                state["cav2_set_temp"] = 350
+            return state
+
+        async def alert_registration(self, psid, device_id):
+            return {"id": "ours", "fcmToken": self.token}
+
+        async def register_for_alerts(self, registration, *, update):
+            self.token = registration["fcmToken"]
+            self.fail_at("registration reply")
+
+        async def alert_types(self, psid, device_id):
+            return set(subscribed)
+
+        async def unsubscribe_alerts(self, psid, device_id, codes):
+            self.fail_at("unsubscribe")
+            for code in codes:
+                del subscribed[code]
+            self.fail_at("unsubscribe reply")
+
+        async def subscribe_alerts(self, psid, device_id, keys):
+            self.fail_at("subscribe")
+            subscribed.update(keys)
+            self.fail_at("subscribe reply")
+
+    entry = MockConfigEntry(domain=DOMAIN, data={"fcm_registration_ids": {"oven": "ours"}})
+    client = Client()
+    oven = SubZeroCoordinator(hass, entry, client, "oven", {"name": "Range"})
+    oven.on_channel_opened(recover=False)
+    alerts = FcmAlerts(hass, entry, client, {"oven": oven})
+    # Finish with a working service and the original settings, even after a partial change.
+    for second_cavity, token, failure in [*attempts, (False, "original", None)]:
+        client.second_cavity = second_cavity
+        await oven.async_read_status()
+        client.failure = failure
+        client.failed = False
+        healthy = await alerts._sync("own-psid", token)
+        assert healthy == (not client.failed)
+        if healthy:
+            assert client.token == token
+            expected = oven_keys | RANGE_ALERT_LOCATION_KEYS if second_cavity else oven_keys
+            assert subscribed == expected

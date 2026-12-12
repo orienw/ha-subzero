@@ -160,7 +160,7 @@ class FcmAlerts:
         self.push: FcmPushClient | None = None
         self._task: asyncio.Task | None = None
         self._stop = asyncio.Event()
-        self._subscribed: dict[str, tuple[str, dict[int, str]]] = {}
+        self._subscribed: dict[str, tuple[str | None, dict[int, str]]] = {}
         self.received = 0
         self.last_received: str | None = None
         self.last_error: str | None = None
@@ -372,6 +372,10 @@ class FcmAlerts:
             previous = self._subscribed.get(device_id)
             if previous == (token, desired):
                 continue
+            if previous is not None:
+                # A partial change invalidates the cache even if the old settings return.
+                # Keep the localization keys because the service reports only codes.
+                self._subscribed[device_id] = (None, previous[1])
             try:
                 existing = await self.client.alert_registration(psid, device_id)
                 registration_id = (
@@ -415,6 +419,8 @@ class FcmAlerts:
                 if obsolete := (current - desired.keys()) | changed:
                     await self.client.unsubscribe_alerts(psid, device_id, obsolete)
                 if missing := (desired.keys() - current) | changed:
+                    # If the reply is lost, any of these codes present on retry have the new keys.
+                    self._subscribed[device_id] = (None, desired)
                     await self.client.subscribe_alerts(
                         psid, device_id, {code: desired[code] for code in missing}
                     )
