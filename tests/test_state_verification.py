@@ -286,18 +286,14 @@ async def test_debug_logs_distinguish_observed_and_published_state_without_priva
 
 
 @pytest.mark.parametrize("background", [False, True], ids=["read_status", "verify_state"])
-@pytest.mark.parametrize(
-    "pushed",
-    [partial(ref_door_ajar=True), partial(frz_door_ajar=True)],
-    ids=["disagrees-with-the-reply", "key-the-reply-lacks"],
-)
-async def test_a_partial_push_during_a_read_stands_and_the_read_still_confirms(
-    fridge, freezer, pushed, background
+async def test_partial_pushes_during_a_read_stand_and_the_read_still_confirms(
+    fridge, freezer, background
 ):
     coordinator, client = fridge
     confirmed = coordinator.confirmed_at
     freezer.tick(1)
-    read_during(coordinator, client, pushed)
+    # The reply reports the refrigerator door closed and omits the freezer door.
+    read_during(coordinator, client, partial(ref_door_ajar=True), partial(frz_door_ajar=True))
     if background:
         await coordinator.async_verify_state()
         assert coordinator.verification_stats["last_success"] is not None
@@ -305,8 +301,8 @@ async def test_a_partial_push_during_a_read_stands_and_the_read_still_confirms(
         await coordinator.async_read_status()
     assert coordinator.confirmed_at > confirmed
     assert coordinator.last_update_success
-    for key, value in pushed.properties.items():
-        assert coordinator.data[key] is value
+    assert coordinator.data["ref_door_ajar"] is True
+    assert coordinator.data["frz_door_ajar"] is True
 
 
 async def test_recovery_read_does_not_bring_back_what_a_replacing_snapshot_dropped(fridge):

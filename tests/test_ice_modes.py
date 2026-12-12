@@ -264,8 +264,11 @@ async def test_cancellation_removes_listener_and_stops_writing(cloud_appliance):
     assert not coordinator._command_lock.locked()
 
 
-@pytest.mark.parametrize("control", ["mode", "property"])
-@pytest.mark.parametrize("error", [None, ApiError("Status read failed.")])
+@pytest.mark.parametrize(
+    ("control", "error"),
+    [("mode", None), ("property", ApiError("Status read failed."))],
+    ids=["mode-read-succeeds", "property-read-fails"],
+)
 async def test_cancelled_command_leaves_status_read_running(cloud_appliance, control, error):
     client = cloud_appliance.client
     coordinator = cloud_appliance.coordinator

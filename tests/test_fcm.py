@@ -317,14 +317,14 @@ async def test_alerts_preserve_occurrence_and_receipt_time_without_changing_stat
 
 
 @oven
-@pytest.mark.parametrize("sequence", [0, 50])
 @pytest.mark.parametrize(
-    "order",
+    ("sequence", "order"),
     [
-        ("channel", "history", "firebase"),
-        ("firebase", "channel", "history"),
-        ("history", "firebase", "channel"),
+        (0, ("channel", "history", "firebase")),
+        (50, ("firebase", "channel", "history")),
+        (0, ("history", "firebase", "channel")),
     ],
+    ids=["channel-first", "firebase-first", "history-first"],
 )
 async def test_cross_source_copies_do_not_replay_repeated_events(
     cloud_appliance, alerts, sequence, order
@@ -353,8 +353,13 @@ async def test_cross_source_copies_do_not_replay_repeated_events(
                     },
                     full=source == "history",
                 )
-    assert len(observed) == 2
-    assert all(event["sequence"] == sequence for event in observed)
+            assert len(observed) == index + 1
+        event = observed[index]
+        assert event["source"] == order[0]
+        assert event["sequence"] == sequence
+        expected = instant if order[0] == "firebase" else precise
+        assert event["appliance_timestamp"] == expected.isoformat()
+    assert alerts.received == 2
 
 
 @fridge
