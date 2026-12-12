@@ -363,6 +363,29 @@ async def test_cross_source_copies_do_not_replay_repeated_events(
 
 
 @fridge
+async def test_one_firebase_copy_matches_only_one_channel_alert(cloud_appliance, alerts):
+    observed = []
+    cloud_appliance.coordinator.async_add_event_listener(observed.append)
+    instant = (dt_util.utcnow() + timedelta(seconds=2)).replace(microsecond=0)
+    first = instant + timedelta(milliseconds=100)
+    second = instant + timedelta(milliseconds=800)
+
+    alerts._on_alert(message(code=101, sequence=0, timestamp=instant), "id", None)
+    await cloud_appliance.update(
+        {
+            "notifs": [
+                {"notif_seq": 0, "notif_type": 101, "timestamp": when.isoformat()}
+                for when in (first, second)
+            ]
+        }
+    )
+    assert [(event["source"], event["appliance_timestamp"]) for event in observed] == [
+        ("firebase", instant.isoformat()),
+        ("channel", second.isoformat()),
+    ]
+
+
+@fridge
 @pytest.mark.parametrize("first_source", ["channel", "firebase"])
 async def test_distinct_alerts_survive_missing_copies_and_clock_skew(
     cloud_appliance, alerts, freezer, first_source
