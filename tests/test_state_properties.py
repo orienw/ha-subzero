@@ -178,6 +178,8 @@ sync_attempts = st.tuples(
 @coordinator_settings
 @given(attempts=st.lists(sync_attempts, min_size=1, max_size=8))
 @example(attempts=[(False, "original", None), (True, "original", "subscribe")])
+@example(attempts=[(False, "original", None), (True, "original", "subscribe reply")])
+@example(attempts=[(False, "original", None), (False, "rotated", "registration reply")])
 async def test_successful_alert_sync_restores_all_subscriptions(hass, attempts):
     oven_keys = {code: key for code, key in ALERT_LOCATION_KEYS.items() if 200 <= code < 300}
     subscribed = {}
