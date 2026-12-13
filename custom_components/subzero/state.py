@@ -103,8 +103,8 @@ class EventTracker:
 
     def __init__(self, cutoff: datetime) -> None:
         self._cutoff = cutoff
-        self.seen: dict[tuple[datetime, int, int], str] = {}
-        self._paired: set[tuple[datetime, int, int]] = set()
+        self.seen: dict[tuple[datetime, int, int], set[str]] = {}
+        self._unpaired: dict[tuple[datetime, int, int], str] = {}
         self._history_seen = False
 
     def extract_records(
@@ -139,31 +139,34 @@ class EventTracker:
         identity = (timestamp.astimezone(UTC), sequence, code)
         if identity[0] < self._cutoff:
             return None
-        if (known := self.seen.get(identity)) is not None:
-            if (known == "firebase") != (source == "firebase"):
-                self._paired.add(identity)
+        # Channel and history share timestamps. A Firebase copy at that exact
+        # instant may already have matched a different channel alert.
+        path = "channel" if source == "history" else source
+        paths = self.seen.setdefault(identity, set())
+        if path in paths:
             return None
+        paths.add(path)
         # Firebase rounds event time to whole seconds; stream and history keep
         # milliseconds. Pair each event with at most one copy from the other path.
         counterpart = min(
             (
                 old
-                for old, origin in self.seen.items()
-                if (origin == "firebase") != (source == "firebase")
-                and old not in self._paired
+                for old, origin in self._unpaired.items()
+                if origin != path
                 and old[1:] == (sequence, code)
                 and abs(old[0] - identity[0]) < timedelta(seconds=1)
             ),
             key=lambda old: abs(old[0] - identity[0]),
             default=None,
         )
-        self.seen[identity] = source
-        if counterpart is not None:
-            self._paired.update((identity, counterpart))
+        if counterpart is None:
+            self._unpaired[identity] = path
+        else:
+            del self._unpaired[counterpart]
         if len(self.seen) > MAX_EVENT_HISTORY:
             oldest = min(self.seen)
             del self.seen[oldest]
-            self._paired.discard(oldest)
+            self._unpaired.pop(oldest, None)
             self._cutoff = max(self._cutoff, oldest[0] + timedelta(microseconds=1))
         if counterpart is not None or not deliver:
             return None

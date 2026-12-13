@@ -25,6 +25,7 @@ from custom_components.subzero.auth import InvalidAuth
 from custom_components.subzero.const import DOMAIN
 from custom_components.subzero.fcm import FcmAlerts, PushClient, header_parameter, parse_alert
 from custom_components.subzero.repairs import async_report_firebase_alerts
+from custom_components.subzero.state import EventTracker
 from tests.common import (
     async_capture_events,
     async_fire_time_changed,
@@ -383,6 +384,28 @@ async def test_one_firebase_copy_matches_only_one_channel_alert(cloud_appliance,
         ("firebase", instant.isoformat()),
         ("channel", second.isoformat()),
     ]
+
+
+@pytest.mark.parametrize(
+    ("arrivals", "expected"),
+    [
+        ([("firebase", 0), ("channel", -100), ("channel", 0)], [True, False, True]),
+        ([("channel", 100), ("firebase", 0), ("channel", 0)], [True, False, True]),
+        ([("firebase", 0), ("channel", -100), ("history", 0)], [True, False, True]),
+        ([("firebase", 0), ("channel", 0)], [True, False]),
+        ([("channel", 0), ("firebase", 0), ("channel", 100)], [True, False, True]),
+        ([("firebase", 0), ("firebase", 0)], [True, False]),
+    ],
+)
+def test_alerts_at_the_exact_firebase_timestamp(arrivals, expected):
+    instant = dt_util.utcnow().replace(microsecond=0)
+    tracker = EventTracker(instant - timedelta(seconds=1))
+    delivered = [
+        tracker.record(instant + timedelta(milliseconds=offset), 0, 101, source=source) is not None
+        for source, offset in arrivals
+    ]
+    assert delivered == expected
+    assert tracker.record(instant, 0, 101, source="history") is None
 
 
 @fridge
