@@ -355,11 +355,11 @@ Diagnostics downloads use cached state without contacting Sub-Zero. They omit ac
 | --- | --- |
 | Connection status and frame times | Whether live updates are connected, when the current connection started, and when the last frame (including heartbeats) arrived. |
 | Notification counts | Received, ignored, and invalid appliance notifications since reload (heartbeats are excluded from the received count). |
-| Failed connections and disconnects | Up to the last 10 failed connection attempts and up to the last 10 ended connections, with timestamps and errors. When the service refuses the WebSocket handshake, `http_status` gives the HTTP response code. |
+| Failed connections and disconnects | Up to the last 10 failed connection attempts and up to the last 10 ended connections, with timestamps and errors. When available, `http_status` gives the HTTP response code for failures such as a refused SignalR negotiation or WebSocket handshake. |
 | Rate limits | Up to the last 10 times requests were rate-limited, with timestamps, target, and wait duration. |
 | Firebase | When active (or cleaning up subscriptions): listener connection state, subscription health, alert count, last alert time, last error (cleared once alerts work again or cleanup succeeds), and last sync time. |
 | Per-appliance availability and live updates | Whether the appliance is available and whether live updates currently count as established for it (`live_updates_established`). |
-| Per-appliance push and channel errors | Snapshot and partial-update counts, last message times, unexpected state flips in snapshots, and up to the last 10 channel errors. |
+| Per-appliance push and channel errors | Snapshot and partial-update counts, last message times, unexpected state flips in snapshots, and up to the last 10 channel errors. Errors opening or reopening an appliance's update channel include `http_status` when available. |
 | State verification | Check counts, status reads, and last confirmation time. |
 | Cached state and faults | Redacted appliance state, saved temperature unit, inferred clock zone, unrecognized state key names, and all reported faults (active and inactive). |
 
