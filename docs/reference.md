@@ -181,6 +181,29 @@ Other reported entities include **Door**, **Wash cycle active**, **Remote ready*
 
 Every appliance provides an **Appliance event** entity that fires on appliance alerts. It remains available when the appliance disconnects, retaining its last recorded event.
 
+Use Home Assistant's [Event received](https://www.home-assistant.io/triggers/event.received/) trigger to match one or more alert types. A state trigger watching just the `event_type` attribute misses consecutive alerts of the same type because the attribute stays the same. In a template, use `trigger.to_state.attributes` to read the alert that triggered this run.
+
+For example, this automation tells you which cavity of a double wall oven finished preheating. Replace the oven entity and phone notification action with your own.
+
+```yaml
+alias: Notify when either oven finishes preheating
+mode: queued
+triggers:
+  - trigger: event.received
+    target:
+      entity_id: event.oven_appliance_event
+    options:
+      event_type:
+        - oven_preheated
+        - lower_oven_preheated
+actions:
+  - action: notify.mobile_app_your_phone
+    data:
+      message: >-
+        {{ 'Lower oven' if trigger.to_state.attributes.event_type == 'lower_oven_preheated'
+           else 'Upper oven' }} has finished preheating.
+```
+
 Each event includes these attributes:
 
 | Attribute | Meaning |
@@ -192,11 +215,13 @@ Each event includes these attributes:
 | `source` | Where the alert arrived from: `channel` (live update), `history` (notification history in a status read or full update), or `firebase` (Firebase alert). |
 | `received_at` | UTC timestamp when Home Assistant processed the alert. |
 
-**Firebase appliance alerts** is optional and off by default in **Configure**. When enabled, Home Assistant receives alerts over a separate Firebase notification channel into the same **Appliance event** entities. Firebase alerts deliver alert notifications only; sensor values still come from appliance status updates. Comparing `appliance_timestamp` and `received_at` helps distinguish a delayed alert from a newly occurred one.
+Live updates and notification history deliver alerts by default. Enable **Firebase appliance alerts** in **Configure** for a second way to receive time-sensitive alerts if the live connection drops or misses a message. Firebase delivers alerts to the same **Appliance event** entities. Sensor readings still come from live updates and status reads. Compare `appliance_timestamp` and `received_at` to spot a delayed alert.
 
 ### Event types
 
-Not every appliance sends every alert. For ovens, `oven_*` types apply to a single oven, the upper cavity of a double wall oven, or the right cavity of a range; `lower_oven_*` types apply to a lower cavity or the left cavity of a range. Home Assistant's UI displays fixed labels for each event type (for example, "Lower oven..." even on a two-cavity range), while automations should always match the `event_type` IDs below.
+The **Event type** picker lists alerts for all appliance types. Choose the labels that apply to your appliance. On a two-cavity range, **Oven** means the right oven and **Lower oven** means the left. On a double wall oven, they mean upper and lower respectively.
+
+In YAML and templates, use the IDs below. To match an unrecognized code, use `unknown` in YAML. The picker hides that value.
 
 | Appliance | Alert | `event_type` IDs |
 | --- | --- | --- |

@@ -71,7 +71,7 @@ Open **Configure** on the Sub-Zero integration at any time to adjust your setup:
 
 - **Appliances:** Select newly connected appliances or deselect ones you no longer want to monitor. If Sub-Zero returns a list that omits a saved appliance, it stays selected and is marked **not listed on account**.
 - **State check interval:** Updates normally arrive live via cloud push, so periodic checks default to **No periodic checks**. You can choose a 1-, 2-, 5-, or 10-minute interval as a safety net to catch missed updates. While live updates are unavailable or waiting to start, the integration automatically checks reachable appliances every minute until live updates are confirmed, regardless of this setting.
-- **Firebase appliance alerts:** Optional and off by default. Turn this on to receive appliance alerts over a separate Firebase notification channel into the same **Appliance event** entity. It delivers alerts only; sensor values still come from appliance status updates.
+- **Firebase appliance alerts:** Optional and off by default. Turn this on for a second way to receive alerts if live updates are interrupted. Your existing alert automations and phone notifications keep working as before.
 
 You can also choose **Delete** from an appliance’s device page. Deleting or deselecting an appliance removes its device, entities, and Home Assistant alert subscriptions. It stays in your Sub-Zero account, and you can add it back in **Configure**.
 
@@ -92,28 +92,69 @@ See the [reference guide](docs/reference.md) for temperature ranges, timers, pro
 
 ### Reacting to appliance alerts
 
-Use the **Appliance event** entity to automate on appliance alerts such as doors left open, setpoint changes, wine temperature alerts, expired filters, ice maker clean cycles, oven preheat, probe milestones, finished timers, self-clean completion, and dishwasher cycle or supply warnings. For ordinary door open/close state changes, use the door binary sensor instead.
+Each appliance has an **Appliance event** entity. It receives alerts through live updates and notification history from status reads, even with Firebase turned off.
 
-In automations, match the event entity's `event_type` attribute (for example `refrigerator_door_ajar`, `oven_preheated`, or `dishwasher_complete`). Events also include `code`, `sequence`, `appliance_timestamp`, `source`, and `received_at` attributes. See the reference for [all event types](docs/reference.md#event-types) and [event history and duplicate handling](docs/reference.md#events-and-firebase-alerts).
+To get a phone notification when the oven finishes self-cleaning, create an automation in **Settings → Automations & scenes**.
 
-If an automation needs fault details such as the fault code, description, title, or resolution steps, trigger on the **Active faults** sensor (for example when its count increases or its `faults` attribute changes) rather than on the **Appliance event** entity. Fault and service-required alerts fire on the event entity before the follow-up **Active faults** refresh finishes, so reading **Active faults** immediately from an event-triggered automation can see the previous fault list.
+1. Under **When**, select **Add trigger** and choose your oven's **Appliance event** entity as the target.
+2. Choose [**Event received**](https://www.home-assistant.io/triggers/event.received/). Under **Event type**, select **Oven self-clean complete**.
+3. Under **Then do**, add your phone's notification action, enter a message, and save.
+
+The picker lists alerts for all appliance types. For a dishwasher, choose **Wash cycle complete**. For a refrigerator, try **Water filter expired**. **Event received** catches each occurrence, even if the same alert type arrives twice in a row.
+
+Here is the self-clean example in YAML. Replace the entity IDs and [phone notification action](https://companion.home-assistant.io/docs/notifications/notifications-basic/) in these examples with your own.
+
+```yaml
+alias: Notify when oven self-clean finishes
+triggers:
+  - trigger: event.received
+    target:
+      entity_id: event.oven_appliance_event
+    options:
+      event_type:
+        - oven_self_clean_complete
+actions:
+  - action: notify.mobile_app_your_phone
+    data:
+      message: The oven has finished its self-clean cycle.
+```
+
+For [all event types and a double oven preheat example](docs/reference.md#events-and-firebase-alerts), see the reference guide. For fault details, trigger on changes to **Active faults**. The appliance alert can arrive before the updated fault list.
+
+### When to enable Firebase appliance alerts
+
+If you rely on timely alerts for timers, preheating, or finished wash cycles, enable **Firebase appliance alerts** in **Configure**. It can deliver an alert while the live connection is recovering, before the next status read. Home Assistant suppresses duplicate alerts automatically. Sensor readings still come from live updates and status reads.
+
+Hoods have no Firebase alerts. **Service required**, **Appliance fault**, and **Feedback request** alerts arrive only through live updates or notification history.
 
 ### Confirming state before sending reminders
 
-Because cloud updates can occasionally be missed, call **Sub-Zero: Read appliance status** (`subzero.read_status`) before checking whether a door is still open:
+A door alert can arrive after someone has already closed the door. This automation runs **Sub-Zero: Read appliance status** before checking the door sensor, so it sends a reminder only if the refrigerator door is still open.
 
 ```yaml
-- action: subzero.read_status
-  data:
-    device_id: YOUR_HOME_ASSISTANT_DEVICE_ID
-- condition: state
-  entity_id: binary_sensor.kitchen_refrigerator_door
-  state: "on"
+alias: Remind me if the refrigerator door is still open
+triggers:
+  - trigger: event.received
+    target:
+      entity_id: event.fridge_appliance_event
+    options:
+      event_type:
+        - refrigerator_door_ajar
+actions:
+  - action: subzero.read_status
+    data:
+      device_id: "{{ device_id(trigger.entity_id) }}"
+  - condition: state
+    entity_id: binary_sensor.fridge_refrigerator_door
+    state: "on"
+  - action: notify.mobile_app_your_phone
+    data:
+      message: The refrigerator door is still open.
 ```
 
-Select your appliance in Home Assistant's action editor to fill in `device_id`, and replace the door entity ID with your own.
+Choose the event and door sensor from the same appliance. The template looks up the device ID from the triggering entity. For a reminder after a delay you choose, trigger on the door binary sensor staying open for that long and use the same actions.
 
-The action waits for a fresh status read and for the updated state to reach Home Assistant. Live updates that arrive during the read are kept over the reply, so concurrent changes do not cause the action to fail. The action errors (stopping the automation unless you enable `continue_on_error`) if the read fails, the live connection changes during the read, or the reply carries no usable state.
+The [status read](docs/reference.md#subzeroread_status) waits for Home Assistant to publish the updated state. If the read fails, the automation stops before sending a reminder.
 
 ## Troubleshooting
 
