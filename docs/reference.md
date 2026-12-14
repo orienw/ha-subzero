@@ -265,7 +265,7 @@ Replay protection depends on the appliance clock:
 
 ### Firebase subscriptions and repairs
 
-Home Assistant registers its own alert subscription identity so enabling or disabling Firebase alerts does not affect notifications on your phone.
+Home Assistant registers separately for alerts. Turning Firebase alerts on or off in Home Assistant leaves notifications from the Sub-Zero Group Owner's App unchanged.
 
 - Disabling **Firebase appliance alerts** or deselecting an appliance removes Home Assistant's alert subscriptions for those appliances, retrying automatically if temporary cloud errors prevent cleanup.
 - Reloading the integration stops the Firebase listener while retaining credentials and subscriptions for reconnection.

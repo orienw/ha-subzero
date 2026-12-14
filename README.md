@@ -71,7 +71,7 @@ Open **Configure** on the Sub-Zero integration at any time to adjust your setup:
 
 - **Appliances:** Select newly connected appliances or deselect ones you no longer want to monitor. If Sub-Zero returns a list that omits a saved appliance, it stays selected and is marked **not listed on account**.
 - **State check interval:** Updates normally arrive live via cloud push, so periodic checks default to **No periodic checks**. You can choose a 1-, 2-, 5-, or 10-minute interval as a safety net to catch missed updates. While live updates are unavailable or waiting to start, the integration automatically checks reachable appliances every minute until live updates are confirmed, regardless of this setting.
-- **Firebase appliance alerts:** Optional and off by default. Turn this on for a second way to receive alerts if live updates are interrupted. Your existing alert automations and phone notifications keep working as before.
+- **Firebase appliance alerts:** Optional and off by default. Turn this on for a second way to receive alerts if live updates are interrupted. It works with your existing alert automations and leaves notifications from the Sub-Zero Group Owner's App unchanged.
 
 You can also choose **Delete** from an appliance’s device page. Deleting or deselecting an appliance removes its device, entities, and Home Assistant alert subscriptions. It stays in your Sub-Zero account, and you can add it back in **Configure**.
 
