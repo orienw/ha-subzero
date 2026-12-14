@@ -392,7 +392,7 @@ def cook_mode_offered(data: dict, key: str, mode: int) -> bool:
     if lower and mode in {6, 8, 10}:
         return series != 3 and model not in {(15, 2, 4), (15, 2, 5)}
     if lower and mode == 4:
-        return model not in {(15, 2, 4), (15, 2, 5), (8, 2, 0)}
+        return model not in {(15, 2, 4), (15, 2, 5), (8, 2, 0), (8, 6, 1), (8, 6, 2)}
     return True
 
 

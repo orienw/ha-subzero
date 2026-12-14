@@ -128,6 +128,24 @@ async def test_an_upgrade_keeps_first_cavity_entity_ids(hass, cloud_appliance, f
     assert er.async_get(hass).async_get("switch.kitchen_oven_light").name == "Lamp"
 
 
+@pytest.mark.parametrize(
+    "cloud_appliance",
+    [
+        {**RANGE, "appliance_model": "IR48751SP", "appliance_type": type_id}
+        for type_id in ("17.8.6.1", "17.8.6.2")
+    ],
+    indirect=True,
+)
+async def test_48_inch_induction_range_offers_bake_stone_only_on_the_right(hass, cloud_appliance):
+    left = hass.states.get("select.kitchen_left_oven_cooking_mode")
+    right = hass.states.get("select.kitchen_right_oven_cooking_mode")
+    assert "Bake stone" not in left.attributes["options"]
+    assert "Bake stone" in right.attributes["options"]
+    with pytest.raises(ServiceValidationError, match="supported cooking mode"):
+        await cloud_appliance.coordinator.async_set_properties({"cav2_cook_mode": 4})
+    cloud_appliance.client.set_property.assert_not_called()
+
+
 @pytest.mark.parametrize("cloud_appliance", [RANGE], indirect=True)
 async def test_a_probe_temperature_of_one_is_no_reading(hass, cloud_appliance):
     entity_id = "sensor.kitchen_right_oven_probe_temperature"
