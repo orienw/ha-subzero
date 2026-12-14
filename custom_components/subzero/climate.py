@@ -15,12 +15,7 @@ from homeassistant.helpers.temperature import display_temp
 from homeassistant.util.unit_conversion import TemperatureConverter
 
 from . import SubZeroConfigEntry
-from .controls import (
-    freezer_setpoint_enabled,
-    is_finite_number,
-    supports_control,
-    temperature_range,
-)
+from .controls import is_finite_number, supports_control, temperature_range
 from .entity import SubZeroEntity, async_setup_entities
 
 DESCRIPTIONS = tuple(
@@ -85,7 +80,8 @@ class SubZeroClimate(SubZeroEntity, ClimateEntity):
             super().available
             and is_finite_number(data.get(key))
             and supports_control(data, key)
-            and (key != "frz_set_temp" or freezer_setpoint_enabled(data))
+            # Max ice blocks writes, but the climate entity still shows both temperatures.
+            and (key != "frz_set_temp" or type(data.get("max_ice_on", False)) is bool)
             and (not self._oven or type(data.get(f"{self._prefix}_unit_on")) is bool)
         )
 

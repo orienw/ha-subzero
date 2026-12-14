@@ -1947,12 +1947,35 @@ async def test_invalid_targets_make_climate_unavailable(hass, appliances, value)
     appliances.client.set_property.assert_not_awaited()
 
 
-@pytest.mark.parametrize(
-    ("value", "binary_state"), [(True, "on"), (None, "unknown"), (1, "unknown")]
-)
-async def test_freezer_climate_respects_max_ice_interlock(hass, appliances, value, binary_state):
+async def test_max_ice_keeps_freezer_temperatures_visible_but_blocks_changes(hass, appliances):
+    await appliances.update("fridge", {"max_ice_on": True, "frz_display_temp": -2})
+    freezer = hass.states.get("climate.fridge_freezer")
+    assert freezer.state == "cool"
+    assert freezer.attributes["temperature"] == 0
+    assert freezer.attributes["current_temperature"] == -2
+    assert hass.states.get("number.fridge_freezer_setpoint").state == "unavailable"
+    with pytest.raises(ServiceValidationError, match="Turn off Max ice"):
+        await hass.services.async_call(
+            "climate",
+            "set_temperature",
+            {"entity_id": freezer.entity_id, "temperature": 1},
+            blocking=True,
+        )
+    appliances.client.set_property.assert_not_awaited()
+    await appliances.update("fridge", {"max_ice_on": False})
+    await hass.services.async_call(
+        "climate",
+        "set_temperature",
+        {"entity_id": freezer.entity_id, "temperature": 1},
+        blocking=True,
+    )
+    appliances.client.set_property.assert_awaited_once_with("fridge", "frz_set_temp", 1)
+
+
+@pytest.mark.parametrize("value", [None, 1])
+async def test_unknown_max_ice_disables_freezer_controls(hass, appliances, value):
     await appliances.update("fridge", {"max_ice_on": value})
-    assert hass.states.get("binary_sensor.fridge_max_ice").state == binary_state
+    assert hass.states.get("binary_sensor.fridge_max_ice").state == "unknown"
     assert hass.states.get("climate.fridge_freezer").state == "unavailable"
     assert hass.states.get("number.fridge_freezer_setpoint").state == "unavailable"
     assert hass.states.get("climate.fridge_refrigerator").state == "cool"

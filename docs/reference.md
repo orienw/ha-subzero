@@ -55,7 +55,7 @@ Controls follow each appliance's reported capabilities, limits, and interlocks. 
 | Control | Range, options, and restrictions |
 | --- | --- |
 | **Refrigerator setpoint** / **Refrigerator drawer setpoint** | 34 to 42°F, 34 to 45°F, or 34 to 55°F depending on the reported appliance type (with model-based defaults if the type is unavailable). |
-| **Freezer setpoint** | -5 to 5°F. Turn off **Max ice** before changing the setpoint; while **Max ice** is on, the setpoint number and **Freezer** climate entity are unavailable. |
+| **Freezer setpoint** | -5 to 5°F. While **Max ice** is on, the **Freezer** climate entity still shows the setpoint and any reported display temperature. The setpoint number is unavailable, and attempts to change the temperature through the climate entity prompt you to turn off **Max ice** first. |
 | **Crisper setpoint** | Within 2°F of the refrigerator setpoint and within the appliance's refrigerator limits. Switch **Crisper temperature mode** to `Manual` before changing it. In `Automatic` mode, the number control is unavailable while the **Crisper setpoint** sensor continues to show the configured value. |
 | **Crisper temperature mode** | `Automatic` or `Manual`. |
 | **Ice maker** | `Off`, `On`, and (when reported) `Max ice` and `Night ice`. During `Night ice`, the separate **Ice maker enabled** binary sensor can show Off while its schedule pauses production. |
