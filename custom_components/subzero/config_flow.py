@@ -35,13 +35,21 @@ from .auth import (
 from .const import CONF_FIREBASE_ALERTS, DOMAIN, STATUS_POLL_INTERVALS
 
 
-def device_schema(devices: dict, selected: list[str]) -> vol.Schema:
+def device_schema(
+    devices: dict, selected: list[str], missing: set[str] | None = None
+) -> vol.Schema:
     return vol.Schema(
         {
             vol.Required("device_ids", default=selected): SelectSelector(
                 SelectSelectorConfig(
                     options=[
-                        {"value": key, "label": value["name"]} for key, value in devices.items()
+                        {
+                            "value": key,
+                            "label": f"{value['name']} (not listed on account)"
+                            if missing and key in missing
+                            else value["name"],
+                        }
+                        for key, value in devices.items()
                     ],
                     multiple=True,
                     mode=SelectSelectorMode.LIST,
@@ -459,6 +467,7 @@ class SubZeroConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
 class SubZeroOptionsFlow(config_entries.OptionsFlow):
     _devices: dict[str, dict] | None = None
+    _missing: set[str] | None = None
 
     async def async_step_init(self, user_input=None):
         errors = {}
@@ -487,6 +496,7 @@ class SubZeroOptionsFlow(config_entries.OptionsFlow):
                     for appliance in appliances
                     if appliance.id not in configured
                 }
+                self._missing = current.keys() - self._devices.keys()
                 for device_id, device in current.items():
                     if device_id not in configured:
                         self._devices.setdefault(device_id, device)
@@ -534,7 +544,7 @@ class SubZeroOptionsFlow(config_entries.OptionsFlow):
         return self.async_show_form(
             step_id="init",
             data_schema=device_schema(
-                self._devices, [key for key in current if key in self._devices]
+                self._devices, [key for key in current if key in self._devices], self._missing
             ).extend(
                 {
                     vol.Optional(

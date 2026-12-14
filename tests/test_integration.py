@@ -18,6 +18,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
 
+from custom_components.subzero import async_remove_config_entry_device
 from custom_components.subzero.account import SubZeroAccount
 from custom_components.subzero.api import (
     SEPARATOR,
@@ -2119,7 +2120,8 @@ async def test_configure_retries_failed_setup_with_the_new_selection(hass, loade
     assert client.watched == [["test-fridge"], ["test-fridge"], ["test-oven"]]
 
 
-async def test_deselecting_removes_only_that_appliance(hass, loaded):
+@pytest.mark.parametrize("device_page", [False, True])
+async def test_deselecting_removes_only_that_appliance(hass, loaded, device_page):
     entry, client, _, _, _ = loaded
     first = await hass.config_entries.options.async_init(entry.entry_id)
     await hass.config_entries.options.async_configure(
@@ -2128,10 +2130,15 @@ async def test_deselecting_removes_only_that_appliance(hass, loaded):
     await hass.async_block_till_done()
     registry = dr.async_get(hass)
     original = registry.async_get_device_by_identifier((DOMAIN, "test-fridge"), entry.entry_id)
-    second = await hass.config_entries.options.async_init(entry.entry_id)
-    await hass.config_entries.options.async_configure(
-        second["flow_id"], {"device_ids": ["test-fridge"]}
-    )
+    if device_page:
+        assert entry.supports_remove_device
+        oven = registry.async_get_device_by_identifier((DOMAIN, "test-oven"), entry.entry_id)
+        assert await async_remove_config_entry_device(hass, entry, oven)
+    else:
+        second = await hass.config_entries.options.async_init(entry.entry_id)
+        await hass.config_entries.options.async_configure(
+            second["flow_id"], {"device_ids": ["test-fridge"]}
+        )
     await hass.async_block_till_done()
     assert (
         registry.async_get_device_by_identifier((DOMAIN, "test-fridge"), entry.entry_id).id
@@ -2142,8 +2149,26 @@ async def test_deselecting_removes_only_that_appliance(hass, loaded):
         entity.unique_id.startswith("test-fridge_")
         for entity in er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)
     )
-    assert client.appliances.await_count == 5
+    assert client.appliances.await_count == (4 if device_page else 5)
+    assert entry.options["status_poll_interval"] == 300
+    assert set(entry.options["devices"]) == {"test-fridge"}
     assert client.watched[-1] == ["test-fridge"]
+
+
+async def test_device_page_removal_recovers_an_entry_waiting_for_setup(hass, loaded):
+    entry, client, _, _, _ = loaded
+    device = dr.async_get(hass).async_get_device_by_identifier(
+        (DOMAIN, "test-fridge"), entry.entry_id
+    )
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    client.state.side_effect = ApiError("Appliance unavailable")
+    assert not await hass.config_entries.async_setup(entry.entry_id)
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+    assert await async_remove_config_entry_device(hass, entry, device)
+    await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.LOADED
+    assert not entry.runtime_data.coordinators
+    assert not await async_remove_config_entry_device(hass, entry, device)
 
 
 async def test_empty_selection_stops_monitoring_but_keeps_account(hass, loaded):

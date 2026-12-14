@@ -143,6 +143,26 @@ async def async_unload_entry(hass: HomeAssistant, entry: SubZeroConfigEntry) -> 
     return unloaded
 
 
+async def async_remove_config_entry_device(
+    hass: HomeAssistant, entry: SubZeroConfigEntry, device_entry: dr.DeviceEntry
+) -> bool:
+    """Deselect the appliance just as Configure does, including alert cleanup on reload."""
+    devices = selected_devices(entry)
+    remaining = {
+        key: device
+        for key, device in devices.items()
+        if (DOMAIN, key) not in device_entry.identifiers
+    }
+    if len(remaining) == len(devices):
+        return False
+    # A loaded entry's listener can start the reload during async_update_entry.
+    loaded = entry.state is ConfigEntryState.LOADED
+    hass.config_entries.async_update_entry(entry, options={**entry.options, "devices": remaining})
+    if not loaded:
+        hass.config_entries.async_schedule_reload(entry.entry_id)
+    return True
+
+
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Remove only this installation's saved appliance alert subscriptions."""
     async_report_firebase_alerts(hass, entry, None)

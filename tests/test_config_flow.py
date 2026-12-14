@@ -1015,7 +1015,15 @@ async def test_options_list_keeps_selected_but_missing_appliances(hass, tokens):
     schema = result["data_schema"]
     assert schema({})["device_ids"] == ["test-fridge"]
     selector = next(iter(schema.schema.values()))
-    assert selector.config["options"] == [{"value": "test-fridge", "label": "Kitchen"}]
+    assert selector.config["options"] == [
+        {"value": "test-fridge", "label": "Kitchen (not listed on account)"}
+    ]
+    with patch("custom_components.subzero.async_setup_entry", return_value=True):
+        await hass.config_entries.options.async_configure(
+            result["flow_id"], {"device_ids": ["test-fridge"]}
+        )
+        await hass.async_block_till_done()
+    assert entry.options["devices"] == {"test-fridge": DEVICES["test-fridge"]}
 
 
 @pytest.mark.parametrize(

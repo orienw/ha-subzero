@@ -15,10 +15,11 @@ from firebase_messaging import FcmPushClient, FcmRegisterConfig
 from firebase_messaging.fcmpushclient import ErrorType
 from firebase_messaging.proto.mcs_pb2 import DataMessageStanza
 from homeassistant.config_entries import ConfigEntryDisabler, ConfigEntryState
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.util import dt as dt_util
 
-from custom_components.subzero import async_remove_entry, fcm
+from custom_components.subzero import async_remove_config_entry_device, async_remove_entry, fcm
 from custom_components.subzero.alert_loc_keys import ALERT_LOCATION_KEYS
 from custom_components.subzero.api import ApiError
 from custom_components.subzero.auth import InvalidAuth
@@ -1044,6 +1045,27 @@ async def test_alerts_that_start_working_after_failed_setups_raise_no_repair(
     await wait_a_pass(hass, freezer, 301)
     assert alerts.subscription_healthy
     assert firebase_issue(hass, cloud_appliance.entry) is None
+
+
+@fridge
+async def test_device_page_removal_stops_alerts_and_keeps_the_account(
+    hass, cloud_appliance, alerts, push_clients
+):
+    entry = cloud_appliance.entry
+    hass.config_entries.async_update_entry(
+        entry, options={**entry.options, "firebase_alerts": True}
+    )
+    await hass.async_block_till_done()
+    psid = entry.data["fcm_psid"]
+    device = dr.async_get(hass).async_get(cloud_appliance.device_id)
+    assert await async_remove_config_entry_device(hass, entry, device)
+    await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.LOADED
+    assert entry.options == {"devices": {}, "firebase_alerts": True, "status_poll_interval": 300}
+    assert not entry.runtime_data.coordinators
+    assert not push_clients[0].do_listen
+    cloud_appliance.client.unsubscribe_all_alerts.assert_awaited_once_with(psid, "appliance")
+    assert entry.data["fcm_registration_ids"] == {}
 
 
 @fridge
