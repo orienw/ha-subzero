@@ -154,7 +154,8 @@ async def async_remove_config_entry_device(
         if (DOMAIN, key) not in device_entry.identifiers
     }
     if len(remaining) == len(devices):
-        return False
+        # A failed reload can leave a deselected appliance in the device registry.
+        return True
     # A loaded entry's listener can start the reload during async_update_entry.
     loaded = entry.state is ConfigEntryState.LOADED
     hass.config_entries.async_update_entry(entry, options={**entry.options, "devices": remaining})

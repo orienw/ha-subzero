@@ -15,6 +15,7 @@ from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
 
@@ -2168,7 +2169,48 @@ async def test_device_page_removal_recovers_an_entry_waiting_for_setup(hass, loa
     await hass.async_block_till_done()
     assert entry.state is ConfigEntryState.LOADED
     assert not entry.runtime_data.coordinators
-    assert not await async_remove_config_entry_device(hass, entry, device)
+    assert dr.async_get(hass).async_get(device.id) is None
+
+
+async def test_device_page_can_remove_deselected_appliance_during_setup_retry(
+    hass, loaded, hass_ws_client
+):
+    entry, client, _, _, _ = loaded
+    registry = dr.async_get(hass)
+    fridge = registry.async_get_device_by_identifier((DOMAIN, "test-fridge"), entry.entry_id)
+    client.state.side_effect = ApiError("Appliance unavailable")
+    flow = await hass.config_entries.options.async_init(entry.entry_id)
+    await hass.config_entries.options.async_configure(
+        flow["flow_id"], {"device_ids": ["test-oven"], "status_poll_interval": "300"}
+    )
+    await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+    assert registry.async_get(fridge.id) is not None
+    saved = entry.options
+    assert set(saved["devices"]) == {"test-oven"}
+    client.state.reset_mock()
+
+    assert await async_setup_component(hass, "config", {})
+    ws = await hass_ws_client(hass)
+    await ws.send_json_auto_id(
+        {
+            "type": "config/device_registry/remove_config_entry",
+            "config_entry_id": entry.entry_id,
+            "device_id": fridge.id,
+        }
+    )
+    response = await ws.receive_json()
+    assert response["success"], response
+    await hass.async_block_till_done()
+    assert registry.async_get(fridge.id) is None
+    assert entry.options == saved
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+    client.state.assert_not_awaited()
+
+    client.state.side_effect = None
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    assert set(entry.runtime_data.coordinators) == {"test-oven"}
+    assert registry.async_get_device_by_identifier((DOMAIN, "test-fridge"), entry.entry_id) is None
 
 
 async def test_empty_selection_stops_monitoring_but_keeps_account(hass, loaded):
