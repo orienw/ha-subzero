@@ -36,6 +36,8 @@
     "error": {
       "invalid_auth": "Sub-Zero did not accept the sign-in details, or the sign-in session expired. Try signing in again.",
       "invalid_captcha": "The characters did not match the CAPTCHA challenge. Please try again with the new image.",
+      "captcha_unavailable": "The CAPTCHA image could not be loaded. Submit the form again to request a new image.",
+      "captcha_rate_limited": "Sub-Zero asked us to slow down. Wait before submitting the form again to request a new CAPTCHA image.",
       "invalid_mfa_code": "The verification code was not accepted. Check the code and try again, or leave the field blank and submit to go back and choose a verification method.",
       "mfa_code_expired": "The verification code expired or was rejected too many times. Choose a verification method to try again.",
       "mfa_call_failed": "The verification phone call did not complete. Choose a verification method to try again.",

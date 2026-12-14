@@ -213,9 +213,9 @@ class SubZeroConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                         if login.captcha_required:
                             await login.get_captcha_challenge()
                     except LoginRateLimited:
-                        errors["base"] = "rate_limited"
+                        errors["base"] = "captcha_rate_limited"
                     except LoginError, aiohttp.ClientError, TimeoutError:
-                        errors["base"] = "cannot_connect"
+                        errors["base"] = "captcha_unavailable"
                     else:
                         self._login_session = session
                         self._login = login
@@ -310,9 +310,9 @@ class SubZeroConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             try:
                 await login.get_captcha_challenge()
             except LoginRateLimited:
-                errors["base"] = "rate_limited"
+                errors["base"] = "captcha_rate_limited"
             except LoginError, aiohttp.ClientError, TimeoutError:
-                errors["base"] = "cannot_connect"
+                errors["base"] = "captcha_unavailable"
         show_captcha = show_captcha and bool(login.captcha_image)
 
         fields: dict = {}

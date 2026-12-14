@@ -245,7 +245,9 @@ async def test_rate_limited_sign_in_shows_the_wait_message(start_login_flow, log
     login_server.update(response_path=path, response_body="", response_status=429)
     result = await start_login_flow()
     assert result["step_id"] == "user"
-    assert result["errors"] == {"base": "rate_limited"}
+    assert result["errors"] == {
+        "base": "captcha_rate_limited" if path == CAPTCHA_PATH else "rate_limited"
+    }
 
 
 async def test_rate_limited_call_poll_shows_the_wait_message(hass, start_login_flow, login_server):
@@ -262,7 +264,9 @@ async def test_rate_limited_call_poll_shows_the_wait_message(hass, start_login_f
     assert login_server["call_polls"] == 1
 
 
-@pytest.mark.parametrize(("status", "error"), [(429, "rate_limited"), (503, "cannot_connect")])
+@pytest.mark.parametrize(
+    ("status", "error"), [(429, "captcha_rate_limited"), (503, "captcha_unavailable")]
+)
 @pytest.mark.parametrize("path", ["wrong_captcha", "back", "call_timeout", "call_error"])
 async def test_captcha_image_failure_can_be_retried(
     hass, start_login_flow, login_server, path, status, error
@@ -390,7 +394,7 @@ async def test_bad_login_responses_report_connection_failure(
 
 
 @pytest.mark.parametrize(("challenge_id", "image"), [("challenge-1", ""), ("", "iVBORw0KGgo=")])
-async def test_incomplete_captcha_reports_connection_failure(
+async def test_incomplete_captcha_prompts_for_a_new_image(
     start_login_flow, login_server, challenge_id, image
 ):
     login_server.update(
@@ -403,7 +407,7 @@ async def test_incomplete_captcha_reports_connection_failure(
     )
     result = await start_login_flow()
     assert result["step_id"] == "user"
-    assert result["errors"] == {"base": "cannot_connect"}
+    assert result["errors"] == {"base": "captcha_unavailable"}
 
 
 async def test_phonefactor_sms_login_with_captcha(login_server, login_client):
