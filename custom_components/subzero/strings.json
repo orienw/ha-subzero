@@ -6,6 +6,11 @@
         "description": "Use the email and password for your Sub-Zero Group Owner account. Your password is used to sign in and is not saved. Sub-Zero ends each sign-in after 90 days, so Home Assistant will ask you to sign in again.",
         "data": {"username": "Email", "password": "Password"}
       },
+      "reconfigure": {
+        "title": "Sign in to Sub-Zero again",
+        "description": "**Last sign-in from Home Assistant**  \n{last_sign_in}\n\nSign in with the same Sub-Zero Group Owner account. Your appliances and settings will stay the same. Your password is not saved.",
+        "data": {"username": "Email", "password": "Password"}
+      },
       "mfa_challenge": {
         "title": "Multi-factor authentication",
         "description": "Sub-Zero requires verification for {masked_phone}. Choose how to verify your sign-in.{captcha_image}",
@@ -46,7 +51,8 @@
       "all_configured": "These appliances are already managed by another Sub-Zero entry.",
       "no_appliances": "No connected appliances were found on this account.",
       "wrong_account": "Sign in with the original Sub-Zero account.",
-      "reauth_successful": "Sub-Zero sign-in renewed."
+      "reauth_successful": "Sub-Zero sign-in renewed.",
+      "reconfigure_successful": "Sub-Zero sign-in renewed."
     }
   },
   "issues": {

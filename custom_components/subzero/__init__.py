@@ -13,7 +13,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .account import SubZeroAccount, firebase_alerts_enabled, selected_devices
+from .account import SubZeroAccount, firebase_alerts_enabled, selected_devices, token_saver
 from .api import ApiError, SubZeroClient
 from .app_config import SUBSCRIPTION_KEY
 from .auth import InvalidAuth
@@ -47,12 +47,12 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: SubZeroConfigEntry) -> bool:
-    async def save_tokens(tokens: dict) -> None:
-        hass.config_entries.async_update_entry(entry, data={**entry.data, "tokens": tokens})
-
     try:
         client = SubZeroClient(
-            async_get_clientsession(hass), SUBSCRIPTION_KEY, entry.data["tokens"], save_tokens
+            async_get_clientsession(hass),
+            SUBSCRIPTION_KEY,
+            entry.data["tokens"],
+            token_saver(hass, entry),
         )
     except InvalidAuth as err:
         raise ConfigEntryAuthFailed(str(err)) from err

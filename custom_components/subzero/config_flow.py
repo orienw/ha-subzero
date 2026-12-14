@@ -17,9 +17,10 @@ from homeassistant.helpers.selector import (
     TextSelectorConfig,
     TextSelectorType,
 )
+from homeassistant.util import dt as dt_util
 
-from .account import firebase_alerts_enabled, selected_devices, status_poll_interval
-from .api import ApiError, RateLimited, SubZeroClient
+from .account import firebase_alerts_enabled, selected_devices, status_poll_interval, token_saver
+from .api import ApiError, RateLimited, SubZeroClient, sign_in_time
 from .app_config import SUBSCRIPTION_KEY
 from .auth import (
     InvalidAuth,
@@ -119,13 +120,19 @@ class SubZeroConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self._user_error = error
         return await self.async_step_user()
 
+    def _existing_entry(self) -> config_entries.ConfigEntry | None:
+        if self.source == config_entries.SOURCE_REAUTH:
+            return self._get_reauth_entry()
+        if self.source == config_entries.SOURCE_RECONFIGURE:
+            return self._get_reconfigure_entry()
+        return None
+
     async def _async_finish_login(self, tokens: dict):
         self._cleanup_login()
         try:
             client = SubZeroClient(async_get_clientsession(self.hass), SUBSCRIPTION_KEY, tokens)
             user_id = client.tokens["user_id"].lower()
-            if self.source == config_entries.SOURCE_REAUTH:
-                original = self._get_reauth_entry()
+            if original := self._existing_entry():
                 original_id = original.data["tokens"].get("user_id") or original.unique_id
                 if original_id is None or user_id != original_id.lower():
                     return self.async_abort(reason="wrong_account")
@@ -220,14 +227,23 @@ class SubZeroConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 if not keep_session:
                     session.detach()
         username = (user_input or {}).get("username") or self._title
-        if username is None and self.source == config_entries.SOURCE_REAUTH:
-            entry = self._get_reauth_entry()
+        entry = self._existing_entry()
+        if username is None and entry is not None:
             try:
                 username = vol.Email()(entry.data.get("username", entry.title))
             except vol.Invalid:
                 pass
+        step_id = "user"
+        placeholders = {}
+        if entry is not None and self.source == config_entries.SOURCE_RECONFIGURE:
+            step_id = "reconfigure"
+            signed_in = sign_in_time(entry.data["tokens"])
+            placeholders["last_sign_in"] = (
+                dt_util.as_local(signed_in).date().isoformat() if signed_in else "Unknown"
+            )
         return self.async_show_form(
-            step_id="user",
+            step_id=step_id,
+            description_placeholders=placeholders,
             data_schema=vol.Schema(
                 {
                     vol.Required(
@@ -437,6 +453,9 @@ class SubZeroConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     async def async_step_reauth(self, entry_data):
         return await self.async_step_user()
 
+    async def async_step_reconfigure(self, user_input=None):
+        return await self.async_step_user(user_input)
+
 
 class SubZeroOptionsFlow(config_entries.OptionsFlow):
     _devices: dict[str, dict] | None = None
@@ -446,12 +465,6 @@ class SubZeroOptionsFlow(config_entries.OptionsFlow):
         entry = self.config_entry
         current = selected_devices(entry)
         if self._devices is None:
-
-            async def save_tokens(tokens: dict) -> None:
-                self.hass.config_entries.async_update_entry(
-                    entry, data={**entry.data, "tokens": tokens}
-                )
-
             try:
                 runtime = getattr(entry, "runtime_data", None)
                 client = (
@@ -461,7 +474,7 @@ class SubZeroOptionsFlow(config_entries.OptionsFlow):
                         async_get_clientsession(self.hass),
                         SUBSCRIPTION_KEY,
                         entry.data["tokens"],
-                        save_tokens,
+                        token_saver(self.hass, entry),
                     )
                 )
                 appliances = await client.appliances()

@@ -63,6 +63,8 @@ This integration is listed in the default Home Assistant Marketplace and HACS ca
 
 ## Configuration
 
+To sign in again before your current sign-in expires, open **Settings → Devices & services → Sub-Zero**, open the menu for your account, and select **Reconfigure**. The form shows your last sign-in date in Home Assistant’s time zone when available. Sign in with the same account to keep your appliance selection, entities, and settings.
+
 Open **Configure** on the Sub-Zero integration at any time to adjust your setup:
 
 <img src="docs/images/configure.png" alt="Sub-Zero Configure dialog with appliance selection, Firebase alerts, and state check interval" width="480">

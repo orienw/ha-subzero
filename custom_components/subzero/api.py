@@ -104,6 +104,27 @@ class ChannelOpened:
     """The appliance accepted its update channel."""
 
 
+def _token_claims(token: str) -> dict:
+    claims = json.loads(base64.urlsafe_b64decode(token.split(".")[1] + "=="))
+    if not isinstance(claims, dict):
+        raise ValueError
+    return claims
+
+
+def sign_in_time(tokens: dict) -> datetime | None:
+    """The original sign-in time, independent of subsequent token renewals."""
+    identity = tokens.get("id_token")
+    if not isinstance(identity, str):
+        return None
+    try:
+        timestamp = _token_claims(identity).get("auth_time")
+        if type(timestamp) is int and timestamp > 0:
+            return datetime.fromtimestamp(timestamp, UTC)
+    except IndexError, ValueError, OverflowError, OSError:
+        pass
+    return None
+
+
 def token_state(tokens: dict, previous: dict | None = None) -> dict:
     previous = previous or {}
     try:
@@ -114,9 +135,7 @@ def token_state(tokens: dict, previous: dict | None = None) -> dict:
         if identity is not None and (not isinstance(identity, str) or not identity):
             raise ValueError
         bearer = identity or access
-        claims = json.loads(base64.urlsafe_b64decode(bearer.split(".")[1] + "=="))
-        if not isinstance(claims, dict):
-            raise ValueError
+        claims = _token_claims(bearer)
         user_id = claims.get("mergedId") or claims["sub"]
         refresh = tokens.get("refresh_token") or previous["refresh_token"]
         expires_at = float(tokens.get("expires_at") or claims["exp"])

@@ -3,10 +3,12 @@
 import asyncio
 import json
 from contextlib import suppress
+from datetime import UTC, datetime
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import aiohttp
+import jwt
 import pytest
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.data_entry_flow import FlowResultType, InvalidData, UnknownFlow
@@ -707,9 +709,12 @@ async def test_second_setup_of_the_same_account_aborts(hass, tokens, legacy, mal
     appliances.assert_not_awaited()
 
 
+@pytest.mark.parametrize("source", ["reauth", "reconfigure"])
 @pytest.mark.parametrize("legacy", [False, True])
 @pytest.mark.parametrize("wrong_account", [False, True])
-async def test_reauth_keeps_the_appliance_selection(hass, tokens, wrong_account, legacy):
+async def test_signing_in_again_keeps_the_appliance_selection(
+    hass, tokens, wrong_account, legacy, source
+):
     entry = MockConfigEntry(
         domain=DOMAIN,
         unique_id="test-fridge" if legacy else "test-owner",
@@ -726,31 +731,96 @@ async def test_reauth_keeps_the_appliance_selection(hass, tokens, wrong_account,
         patch("custom_components.subzero.async_setup_entry", return_value=True),
     ):
         result = await hass.config_entries.flow.async_init(
-            DOMAIN, context={"source": "reauth", "entry_id": entry.entry_id}, data=entry.data
+            DOMAIN,
+            context={"source": source, "entry_id": entry.entry_id},
+            data=entry.data if source == "reauth" else None,
         )
         result = await hass.config_entries.flow.async_configure(result["flow_id"], CREDENTIALS)
         await hass.async_block_till_done()
     assert result["type"] is FlowResultType.ABORT
-    assert result["reason"] == ("wrong_account" if wrong_account else "reauth_successful")
+    assert result["reason"] == ("wrong_account" if wrong_account else f"{source}_successful")
     assert entry.data["tokens"] == token_state(tokens if wrong_account else renewed)
     assert entry.options["devices"] == {"test-oven": DEVICES["test-oven"]}
     if not wrong_account:
         assert entry.data["username"] == CREDENTIALS["username"]
 
 
-async def test_reauth_reloads_a_loaded_entry_once(hass, loaded):
+async def test_reconfigure_shows_local_sign_in_date_and_keeps_the_form_on_error(hass, tokens):
+    await hass.config.async_set_time_zone("America/Los_Angeles")
+    tokens["id_token"] = jwt.encode(
+        {
+            "mergedId": "test-owner",
+            "auth_time": int(datetime(2026, 12, 2, 2, tzinfo=UTC).timestamp()),
+            "exp": 1900000000,
+        },
+        "synthetic-key-for-tests-only-32-bytes",
+        algorithm="HS256",
+    )
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=2,
+        data={
+            "tokens": token_state(tokens),
+            "devices": DEVICES,
+            "username": CREDENTIALS["username"],
+        },
+    )
+    entry.add_to_hass(hass)
+    assert entry.supports_reconfigure
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": "reconfigure", "entry_id": entry.entry_id}
+    )
+    assert result["step_id"] == "reconfigure"
+    assert result["description_placeholders"]["last_sign_in"] == "2026-12-01"
+    fields = {field.schema: field for field in result["data_schema"].schema}
+    assert fields["username"].description["suggested_value"] == CREDENTIALS["username"]
+    assert not fields["password"].description
+    with patch("custom_components.subzero.config_flow.SubZeroLogin.login", side_effect=InvalidAuth):
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], CREDENTIALS)
+    assert result["step_id"] == "reconfigure"
+    assert result["errors"] == {"base": "invalid_auth"}
+    assert entry.data["tokens"] == token_state(tokens)
+
+
+@pytest.mark.parametrize("source", ["reauth", "reconfigure"])
+async def test_signing_in_again_reloads_once_and_ignores_a_late_renewal(hass, loaded, source):
     entry, _, _, _, factory = loaded
+    save_old = factory.call_args.args[3]
     renewed = make_tokens(refresh_token="renewed")
     with patch("custom_components.subzero.config_flow.SubZeroLogin.login", return_value=renewed):
         result = await hass.config_entries.flow.async_init(
-            DOMAIN, context={"source": "reauth", "entry_id": entry.entry_id}, data=entry.data
+            DOMAIN,
+            context={"source": source, "entry_id": entry.entry_id},
+            data=entry.data if source == "reauth" else None,
         )
+        if source == "reconfigure":
+            assert result["description_placeholders"]["last_sign_in"] == "Unknown"
         result = await hass.config_entries.flow.async_configure(result["flow_id"], CREDENTIALS)
+        await save_old(token_state(make_tokens(refresh_token="late")))
         await hass.async_block_till_done()
-    assert result["reason"] == "reauth_successful"
+    assert result["reason"] == f"{source}_successful"
+    assert entry.data["tokens"] == token_state(renewed)
     assert entry.state is ConfigEntryState.LOADED
     assert factory.call_count == 2
     assert factory.call_args.args[2] == token_state(renewed)
+
+
+async def test_configure_renewals_cannot_overwrite_a_new_sign_in(hass, tokens):
+    entry = MockConfigEntry(
+        domain=DOMAIN, version=2, data={"devices": DEVICES, "tokens": token_state(tokens)}
+    )
+    entry.add_to_hass(hass)
+    with patch("custom_components.subzero.config_flow.SubZeroClient") as factory:
+        factory.return_value.appliances = AsyncMock(return_value=APPLIANCES)
+        await hass.config_entries.options.async_init(entry.entry_id)
+    save = factory.call_args.args[3]
+    for value in ("first", "second"):
+        await save(token_state(make_tokens(refresh_token=value)))
+        assert entry.data["tokens"]["refresh_token"] == value
+    new = token_state(make_tokens(refresh_token="new"))
+    hass.config_entries.async_update_entry(entry, data={**entry.data, "tokens": new})
+    await save(token_state(make_tokens(refresh_token="late")))
+    assert entry.data["tokens"] == new
 
 
 async def test_reauth_without_saved_account_identity_is_rejected(hass, tokens):

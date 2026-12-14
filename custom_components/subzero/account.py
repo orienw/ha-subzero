@@ -4,7 +4,7 @@ import asyncio
 import logging
 import random
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 from itertools import cycle
 
@@ -35,6 +35,21 @@ _LOGGER = logging.getLogger(__name__)
 INITIAL_STATE_TIMEOUT = 16
 # The state-check interval while push is down, within TRANSPORT_GRACE_SECONDS.
 OUTAGE_STATUS_INTERVAL = 60
+
+
+def token_saver(hass: HomeAssistant, entry: ConfigEntry) -> Callable[[dict], Awaitable[None]]:
+    """Save renewals only while this client's sign-in is still current."""
+    saved = entry.data["tokens"]
+
+    async def save_tokens(tokens: dict) -> None:
+        nonlocal saved
+        # A new sign-in may have finished while this refresh was in flight.
+        if entry.data["tokens"] != saved:
+            return
+        hass.config_entries.async_update_entry(entry, data={**entry.data, "tokens": tokens})
+        saved = tokens
+
+    return save_tokens
 
 
 def status_poll_interval(entry: ConfigEntry) -> int:
