@@ -394,20 +394,22 @@ type _Connection = tuple[AsyncExitStack, aiohttp.ClientWebSocketResponse, str]
 
 
 def _failure(error: ApiError | InvalidAuth) -> dict:
-    return {
+    failure: dict = {
         "time": datetime.now(UTC).isoformat(),
         "error": type(error).__name__,
         "message": str(error),
     }
+    if isinstance(error, ApiError) and error.status is not None:
+        failure["http_status"] = error.status
+    return failure
 
 
 def _transport_error(error: aiohttp.ClientError | TimeoutError) -> ApiError:
+    status = error.status if isinstance(error, aiohttp.WSServerHandshakeError) else None
     _LOGGER.debug(
-        "Notification transport failed: exception=%s status=%s",
-        type(error).__name__,
-        error.status if isinstance(error, aiohttp.WSServerHandshakeError) else None,
+        "Notification transport failed: exception=%s status=%s", type(error).__name__, status
     )
-    return ApiError("Could not maintain Sub-Zero's notification connection.")
+    return ApiError("Could not maintain Sub-Zero's notification connection.", status=status)
 
 
 def _log_notification_frame(

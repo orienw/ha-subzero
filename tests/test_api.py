@@ -1944,10 +1944,15 @@ async def test_notification_transport_logs_type_and_status_without_request_detai
             async for _ in client.watch(["test-fridge"]):
                 pass
     assert f"exception={type(error).__name__}" in caplog.text
+    (failure,) = client.failed_connections
     if handshake:
         assert "status=403" in caplog.text
+        assert failure["http_status"] == 403
+    else:
+        assert "http_status" not in failure
     for private in ("private-error", "example.test", "private-token", "private-header"):
         assert private not in caplog.text
+        assert private not in json.dumps(failure)
 
 
 @pytest.fixture
@@ -2090,6 +2095,7 @@ async def test_a_refused_signalr_negotiate_is_a_connection_error(
             await client._connect()
     assert error.value.status == status
     assert [failure["error"] for failure in client.failed_connections] == ["ApiError"]
+    assert client.failed_connections[0]["http_status"] == status
 
 
 async def test_dict_endpoints_reject_a_list_body(api_server, tokens):

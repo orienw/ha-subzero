@@ -330,7 +330,7 @@ Diagnostics downloads use cached state without contacting Sub-Zero. They omit ac
 | --- | --- |
 | Connection status and frame times | Whether live updates are connected, when the current connection started, and when the last frame (including heartbeats) arrived. |
 | Notification counts | Received, ignored, and invalid appliance notifications since reload (heartbeats are excluded from the received count). |
-| Failed connections and disconnects | Up to the last 10 failed connection attempts and up to the last 10 ended connections, with timestamps and errors. |
+| Failed connections and disconnects | Up to the last 10 failed connection attempts and up to the last 10 ended connections, with timestamps and errors. When the service refuses the WebSocket handshake, `http_status` gives the HTTP response code. |
 | Rate limits | Up to the last 10 times requests were rate-limited, with timestamps, target, and wait duration. |
 | Firebase | When active (or cleaning up subscriptions): listener connection state, subscription health, alert count, last alert time, last error (cleared once alerts work again or cleanup succeeds), and last sync time. |
 | Per-appliance availability and live updates | Whether the appliance is available and whether live updates currently count as established for it (`live_updates_established`). |
