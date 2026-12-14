@@ -9,7 +9,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import SubZeroConfigEntry
-from .const import DISHWASHER_SABBATH_MODE
+from .const import COOKTOP_ZONES, DISHWASHER_SABBATH_MODE
 from .controls import is_int
 from .entity import SubZeroEntity, async_setup_entities
 
@@ -182,6 +182,22 @@ DESCRIPTIONS = (
         key="cav2_mode_change_enabled",
         name="Lower oven cooking mode change enabled",
         icon="mdi:stove",
+    ),
+    BinarySensorEntityDescription(key="cooktop_on", name="Cooktop", icon="mdi:stove"),
+    # The appliance reports True when locked. Home Assistant's lock class uses On for unlocked.
+    BinarySensorEntityDescription(key="cooktop_lock_on", name="Cooktop lock", icon="mdi:lock"),
+    BinarySensorEntityDescription(
+        key="cooktop_pan_detected", name="Cooktop pan detected", icon="mdi:pot-outline"
+    ),
+    *(
+        BinarySensorEntityDescription(key=f"hob{zone}_{suffix}", name=name, icon=icon)
+        for zone in COOKTOP_ZONES
+        for suffix, name, icon in (
+            ("on", f"Cooktop zone {zone}", "mdi:stove"),
+            ("pan_detected", f"Cooktop zone {zone} pan", "mdi:pot-outline"),
+            ("heat_detected", f"Cooktop zone {zone} heat", "mdi:heat-wave"),
+            ("bridge_on", f"Cooktop zone {zone} bridged", "mdi:link-variant"),
+        )
     ),
     BinarySensorEntityDescription(
         key="door_ajar", name="Door", device_class=BinarySensorDeviceClass.DOOR

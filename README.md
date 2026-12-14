@@ -27,6 +27,7 @@ Entities are created automatically from what each appliance reports, and new ent
 | [Wine storage](docs/reference.md#refrigerators-and-wine-storage) | Per-zone temperature setpoints, climate entities, display temperatures, door sensors, temperature alerts, and operating modes |
 | [Dedicated ice makers](docs/reference.md#dedicated-ice-makers) | Ice maker on/off, status sensor, delay schedules, door status and door-open delay, water filter status, cleaning progress, Sabbath mode, failsafe, and winterization flags |
 | [Wolf ovens](docs/reference.md#ovens) | Separate controls per cavity, cooking modes, remote start, interior lights, meat probes, preheat status, cooking and kitchen timers, broil level, and Gourmet program status |
+| [Wolf induction ranges](docs/reference.md#induction-ranges) | Oven features plus read-only cooktop and lock status, pan detection, and per-zone on/off, heat, bridge, and power level sensors |
 | [Wolf hoods](docs/reference.md#hoods) | Four-speed fan, task-light brightness and color temperature, halo light, automatic fan sensitivity, delayed shutoff, button tones, control lock, and filter usage |
 | [Cove dishwashers](docs/reference.md#dishwashers) | Cycle and mode selection, remote start and cancel, delayed start, wash options, cycle status and end time, door status, rinse aid, and softener salt |
 
@@ -34,7 +35,7 @@ Every appliance also includes an **Active faults** diagnostic sensor (refreshed 
 
 Temperatures are shown and controlled in your preferred Home Assistant unit. Setpoints set from Home Assistant are rounded to whole degrees Fahrenheit.
 
-**Appliances that will not appear:** Models that [cannot connect to Sub-Zero's cloud](https://www.subzero-wolf.com/assistance/answers/multi-brand/sub-zero-group-owners-app-cannot-find-appliance) (including Wolf convection steam ovens, speed ovens, microwaves, and cooktops) cannot be added to Home Assistant.
+**Appliances that will not appear:** Models that [cannot connect to Sub-Zero's cloud](https://www.subzero-wolf.com/assistance/answers/multi-brand/sub-zero-group-owners-app-cannot-find-appliance) (including Wolf convection steam ovens, speed ovens, microwaves, and standalone cooktops) cannot be added to Home Assistant.
 
 ## Setup
 

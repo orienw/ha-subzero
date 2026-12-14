@@ -26,6 +26,7 @@ from .api import fault_record
 from .const import (
     BROIL_LEVELS,
     COOK_MODES,
+    COOKTOP_ZONES,
     GOURMET_RECIPES,
     ICE_CLEAN_STAGES,
     NETWORK_KEYS,
@@ -192,6 +193,12 @@ DESCRIPTIONS = (
         name="Lower oven probe setpoint",
         device_class=SensorDeviceClass.TEMPERATURE,
         native_unit_of_measurement=UnitOfTemperature.FAHRENHEIT,
+    ),
+    *(
+        SensorEntityDescription(
+            key=f"hob{zone}_power_level", name=f"Cooktop zone {zone} power level", icon="mdi:gauge"
+        )
+        for zone in COOKTOP_ZONES
     ),
     SensorEntityDescription(
         key="live_reporting_mode",

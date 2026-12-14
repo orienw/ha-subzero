@@ -8,6 +8,7 @@ Detailed behavior for entities, controls, actions, events, availability, and dia
 - [Refrigerators and wine storage](#refrigerators-and-wine-storage)
 - [Dedicated ice makers](#dedicated-ice-makers)
 - [Ovens](#ovens)
+- [Induction ranges](#induction-ranges)
 - [Hoods](#hoods)
 - [Dishwashers](#dishwashers)
 - [Events and Firebase alerts](#events-and-firebase-alerts)
@@ -134,6 +135,14 @@ To avoid showing stale or placeholder readings:
 Cooking timers and up to two kitchen timers expose active, under-one-minute, complete, and end-time entities (cooking timers also report a start time). Kitchen timer number controls display whole minutes remaining while running and count down each minute; end-time sensors can drive countdown cards. **Dismiss kitchen timer** is available while the timer is active or complete, and stops a running timer or clears a finished one. Pressing dismiss for a finished timer will not cancel a newly restarted timer if it restarts before the command runs.
 
 **Gourmet program** translates reported recipe codes into names. It shows `None` when the code is `0` or **Gourmet mode** is off, and `unknown` for unrecognized codes. Select and start Gourmet programs at the oven.
+
+## Induction ranges
+
+Connected Wolf induction ranges can report **Cooktop**, **Cooktop lock** (On when locked), and **Cooktop pan detected** alongside the [oven entities](#ovens). The cooktop sensors are read-only.
+
+Each reported zone (1 through 7) can show whether it is on, detects a pan or heat, or is bridged to another zone. **Cooktop zone 1 power level**, for example, shows the range's raw level without units. Use **Cooktop zone 1** to check whether that zone is on. Its heat indicator and power level can differ from its on/off state.
+
+Cloud updates can be delayed or missed. For reminders, [read appliance status](#subzeroread_status) before checking the zone. Do not rely on these sensors for safety.
 
 ## Hoods
 

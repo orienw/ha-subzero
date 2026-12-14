@@ -188,6 +188,8 @@ ACCENT_LIGHT_LABELS = {
 }
 
 OVEN_PREFIXES = ("cav", "cav2")
+# Wolf induction ranges have up to seven zones. Only reported properties create entities.
+COOKTOP_ZONES = range(1, 8)
 COOK_MODES = {
     "Off": 0,
     "Bake": 1,
@@ -466,6 +468,7 @@ SENSOR_KEYS = {
         for prefix in OVEN_PREFIXES
         for suffix in ("temp", "set_temp", "probe_temp", "probe_set_temp", "gourmet_recipe")
     ),
+    *(f"hob{zone}_power_level" for zone in COOKTOP_ZONES),
     "wash_cycle",
     "wash_status",
     "ap_rssi",
@@ -518,6 +521,14 @@ BINARY_KEYS = {
         f"{prefix}_{state}"
         for prefix in KITCHEN_TIMERS.values()
         for state in ("active", "complete", "within_1min")
+    ),
+    "cooktop_on",
+    "cooktop_lock_on",
+    "cooktop_pan_detected",
+    *(
+        f"hob{zone}_{suffix}"
+        for zone in COOKTOP_ZONES
+        for suffix in ("on", "pan_detected", "heat_detected", "bridge_on")
     ),
     "door_ajar",
     "wash_cycle_on",
