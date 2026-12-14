@@ -59,11 +59,11 @@ This integration is listed in the default Home Assistant Marketplace and HACS ca
 1. Once installed (and after restarting Home Assistant if prompted), go to **Settings → Devices & services → Add integration → Sub-Zero**.
 2. Sign in with your Sub-Zero account email and password, then select the appliances you want to add.
 
-**Sign-in and security:** Your password is used only to sign in and is never saved. Home Assistant stores renewable account tokens, so protect any backups that contain them. Sub-Zero ends each sign-in after 90 days, at which point Home Assistant will ask you to sign in again. If multi-factor authentication is enabled on your account, setup supports text-message codes, phone calls, and image character prompts; external sign-in providers and other verification methods are not supported.
+**Sign-in and security:** Your password is used only to sign in and is never saved. Home Assistant stores renewable account tokens, so protect any backups that contain them. Sub-Zero ends each sign-in after 90 days, at which point Home Assistant will ask you to sign in again. You can also use **Reconfigure** to sign in before you see a prompt. If multi-factor authentication is enabled on your account, setup supports text-message codes, phone calls, and image character prompts. External sign-in providers and other verification methods are not supported.
 
 ## Configuration
 
-To sign in again before your current sign-in expires, open **Settings → Devices & services → Sub-Zero**, open the menu for your account, and select **Reconfigure**. The form shows your last sign-in date in Home Assistant’s time zone when available. Sign in with the same account to keep your appliance selection, entities, and settings.
+To check your last sign-in date or sign in again, go to **Settings → Devices & services → Sub-Zero**, open the menu for your account, and select **Reconfigure**. The form shows the date in Home Assistant’s time zone when available. Sign in with the same account to keep your appliance selection, entities, and settings.
 
 Open **Configure** on the Sub-Zero integration at any time to adjust your setup:
 
@@ -164,7 +164,7 @@ The [status read](docs/reference.md#subzeroread_status) waits for Home Assistant
 - **A control is unavailable or refuses changes:** Check the appliance interlocks under "Using the controls" above, such as **Remote Ready** on ovens and dishwashers, **Max ice** on freezers, and **Manual** crisper temperature mode. While live updates are not established for an appliance, controls also read status first and refuse changes if that read fails.
 - **An appliance is missing:** Confirm the model is cloud-connected (see "What it supports" above), and open **Configure** to make sure it is checked.
 - **Repair says "Firebase appliance alerts aren't working":** This appears after three consecutive failures. Firebase alerts use a separate channel from regular appliance updates, and the repair clears automatically once alerts succeed again. To stop trying, turn off **Firebase appliance alerts** in **Configure**.
-- **Home Assistant asks you to sign in again:** This is expected about every 90 days. Sub-Zero ends each sign-in after 90 days, no matter how recently or often it is used, and neither you nor the integration can extend that limit. Because your password is not saved, the integration cannot sign in again on its own. The prompt also appears if the sign-in service refuses to renew your saved sign-in for any other reason. When this happens, your appliances become unavailable until you follow Home Assistant's re-authentication prompt, which restores everything while keeping your existing integration entry, appliance selection, and entities. After you sign in, the prompt may stay visible briefly while the integration reloads; it clears on its own once reloading finishes.
+- **Home Assistant asks you to sign in again:** Follow the prompt or select **Reconfigure** from your account menu under **Settings → Devices & services → Sub-Zero**. Sign in with the same account to restore your appliances and keep your entities and settings. The prompt clears when the integration finishes reloading. Sub-Zero ends each sign-in after 90 days regardless of use, and the prompt can appear sooner if Sub-Zero refuses to renew your sign-in. Home Assistant can't sign in for you because it doesn't save your password.
 
 ### Reporting a bug
 
