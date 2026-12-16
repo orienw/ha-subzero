@@ -256,7 +256,7 @@ Home Assistant registers separately for alerts. Turning Firebase alerts on or of
 - Reloading the integration stops the Firebase listener while retaining credentials and subscriptions for reconnection.
 - Removing the integration attempts subscription cleanup for up to 30 seconds and logs any failure. Cleanup requires cloud access and valid authentication.
 
-Home Assistant raises a repair warning when Firebase appliance alerts fail three times in a row: setup fails, alert subscriptions cannot be updated, a selected appliance has no usable state to subscribe with, or the Firebase connection repeatedly drops or fails to connect. The repair names the latest problem and clears automatically after a healthy check, when **Firebase appliance alerts** is turned off, when no appliances are selected, or when the integration is disabled or removed. A removed appliance whose subscriptions cannot be cleaned up does not raise it.
+Home Assistant raises a repair warning when Firebase appliance alerts fail three times in a row: setup fails, alert subscriptions cannot be updated, or the Firebase connection repeatedly drops or fails to connect. The repair names the latest problem and clears automatically after a healthy check, when **Firebase appliance alerts** is turned off, when no appliances are selected, or when the integration is disabled or removed. A selected appliance that has not reported usable state, or a removed appliance whose subscriptions cannot be cleaned up, does not raise it.
 
 ## Actions
 

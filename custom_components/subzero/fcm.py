@@ -23,7 +23,6 @@ from .api import ApiError, SubZeroClient
 from .app_config import FIREBASE_CONFIG
 from .auth import InvalidAuth
 from .controls import (
-    appliance_type,
     has_left_and_right_ovens,
     is_dishwasher,
     is_fridge,
@@ -167,8 +166,6 @@ class FcmAlerts:
         self.last_error: str | None = None
         self.last_sync: str | None = None
         self.subscription_healthy = False
-        # Why the last sync was incomplete, for the repair.
-        self._sync_problem: str | None = None
         self._failures = 0
 
     @callback
@@ -310,7 +307,10 @@ class FcmAlerts:
                         if self.subscription_healthy:
                             self.last_sync = datetime.now(UTC).isoformat()
                         else:
-                            problem = self._sync_problem
+                            problem = (
+                                "Home Assistant could not update the alert subscriptions "
+                                "with Sub-Zero"
+                            )
                         if problem is None and self.push.is_started():
                             # Only a pass where the listener stayed connected shows recovery.
                             self._failures = 0
@@ -359,14 +359,9 @@ class FcmAlerts:
     async def _sync(self, psid: str, token: str) -> bool:
         """Renew our own appliance registrations and subscribe to supported codes."""
         succeeded = True
-        # Appliances whose alerts depend on state they have not reported.
-        waiting: list[str] = []
         ids = dict(self.entry.data.get("fcm_registration_ids", {}))
         for device_id, coordinator in self.coordinators.items():
             data = coordinator.data
-            if not data:
-                waiting.append(coordinator.device["name"])
-                continue
             if is_dishwasher(data):
                 family = 3
             elif is_oven(data):
@@ -374,8 +369,7 @@ class FcmAlerts:
             elif is_fridge(data) or is_wine(data) or is_ice_maker(data):
                 family = 1
             else:
-                if appliance_type(data) is None:
-                    waiting.append(coordinator.device["name"])
+                # Not identified yet, such as one offline since setup. The next pass looks again.
                 continue
             desired = {
                 code: key for code, key in ALERT_LOCATION_KEYS.items() if code // 100 == family
@@ -444,13 +438,7 @@ class FcmAlerts:
                 )
                 self.last_error = type(error).__name__
                 succeeded = False
-        if not succeeded:
-            self._sync_problem = (
-                "Home Assistant could not update the alert subscriptions with Sub-Zero"
-            )
-        elif waiting:
-            self._sync_problem = f"Home Assistant has no usable state for {waiting[0]}"
-        return succeeded and not waiting
+        return succeeded
 
     async def _remove_subscriptions(self, psid: str, retain: set[str]) -> bool:
         """Unsubscribe appliances removed from this entry or all when turned off."""

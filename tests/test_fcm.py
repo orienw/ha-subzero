@@ -1020,23 +1020,23 @@ async def test_a_refused_sign_in_during_a_sync_shows_in_diagnostics(
 
 
 @fridge
-async def test_an_appliance_without_state_is_named_in_the_repair(
-    hass, freezer, cloud_appliance, alerts, push_clients
+@pytest.mark.parametrize("data", [{}, {"appliance_model": "TEST-OVEN"}])
+async def test_an_unidentified_appliance_raises_no_repair_and_subscribes_once_it_reports(
+    hass, freezer, cloud_appliance, alerts, push_clients, data
 ):
-    alerts.coordinators = {
-        **alerts.coordinators,
-        "offline": SimpleNamespace(data={}, device={"name": "Wall oven"}),
-    }
+    offline = SimpleNamespace(data=data, device={"name": "Wall oven"})
+    alerts.coordinators = {**alerts.coordinators, "offline": offline}
     alerts.start()
     await hass.async_block_till_done()
-    for _ in range(2):
+    for _ in range(4):
         await wait_a_pass(hass, freezer, 301)
-    issue = firebase_issue(hass, cloud_appliance.entry)
-    assert issue.translation_placeholders == {
-        "problem": "Home Assistant has no usable state for Wall oven"
-    }
-    # Nothing was refused: the appliance that has state is subscribed.
-    cloud_appliance.client.subscribe_alerts.assert_awaited_once()
+    assert alerts.subscription_healthy
+    assert firebase_issue(hass, cloud_appliance.entry) is None
+    subscribe = cloud_appliance.client.subscribe_alerts
+    assert [call.args[1] for call in subscribe.await_args_list] == ["appliance"]
+    offline.data = {"appliance_type": "1.15.2.5", "cav_set_temp": 350}
+    await wait_a_pass(hass, freezer, 61)
+    assert [call.args[1] for call in subscribe.await_args_list] == ["appliance", "offline"]
 
 
 @fridge
