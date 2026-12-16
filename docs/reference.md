@@ -252,11 +252,11 @@ Replay protection depends on the appliance clock:
 
 Home Assistant registers separately for alerts. Turning Firebase alerts on or off in Home Assistant leaves notifications from the Sub-Zero Group Owner's App unchanged.
 
-- Disabling **Firebase appliance alerts** or deselecting an appliance removes Home Assistant's alert subscriptions for those appliances, retrying automatically if temporary cloud errors prevent cleanup.
+- Disabling **Firebase appliance alerts** or deselecting an appliance removes Home Assistant's alert subscriptions for those appliances, retrying after five minutes and then less often, down to once a day, if cloud errors prevent cleanup.
 - Reloading the integration stops the Firebase listener while retaining credentials and subscriptions for reconnection.
 - Removing the integration attempts subscription cleanup for up to 30 seconds and logs any failure. Cleanup requires cloud access and valid authentication.
 
-Home Assistant raises a repair warning when Firebase appliance alerts fail three times in a row: setup fails, alert subscriptions cannot be updated, a selected appliance has no usable state to subscribe with, or the Firebase connection repeatedly drops or fails to connect. The repair names the latest problem and clears automatically after a healthy check, when **Firebase appliance alerts** is turned off, when no appliances are selected, or when the integration is disabled or removed.
+Home Assistant raises a repair warning when Firebase appliance alerts fail three times in a row: setup fails, alert subscriptions cannot be updated, a selected appliance has no usable state to subscribe with, or the Firebase connection repeatedly drops or fails to connect. The repair names the latest problem and clears automatically after a healthy check, when **Firebase appliance alerts** is turned off, when no appliances are selected, or when the integration is disabled or removed. A removed appliance whose subscriptions cannot be cleaned up does not raise it.
 
 ## Actions
 

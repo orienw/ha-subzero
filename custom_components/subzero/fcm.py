@@ -36,6 +36,7 @@ from .repairs import async_report_firebase_alerts
 
 _LOGGER = logging.getLogger(__name__)
 RETRY_INTERVAL = 300
+MAX_CLEANUP_INTERVAL = 24 * 60 * 60
 REFRESH_INTERVAL = 60
 HEALTH_CHECK_INTERVAL = 60
 # Failures in a row before a repair: setup errors, incomplete syncs, or a listener that
@@ -227,6 +228,7 @@ class FcmAlerts:
         psid = self.entry.data.get("fcm_psid")
         if not isinstance(psid, str) or not psid:
             return
+        delay = RETRY_INTERVAL
         while not self._stop.is_set():
             try:
                 removed = await self._remove_subscriptions(psid, set())
@@ -244,16 +246,18 @@ class FcmAlerts:
                 self.last_error = None
                 return
             try:
-                await asyncio.wait_for(self._stop.wait(), timeout=RETRY_INTERVAL)
+                await asyncio.wait_for(self._stop.wait(), timeout=delay)
             except TimeoutError:
                 pass
+            delay = min(delay * 2, MAX_CLEANUP_INTERVAL)
 
     async def _run(self) -> None:
         psid = self.entry.data.get("fcm_psid")
         if not isinstance(psid, str) or not psid:
             psid = secrets.token_hex(8)
             self._save(fcm_psid=psid)
-        next_sync = 0.0
+        next_sync = next_cleanup = 0.0
+        cleanup_delay = RETRY_INTERVAL
         try:
             while not self._stop.is_set():
                 delay = HEALTH_CHECK_INTERVAL
@@ -314,6 +318,13 @@ class FcmAlerts:
                             async_report_firebase_alerts(self.hass, self.entry, None)
                         interval = REFRESH_INTERVAL if self.subscription_healthy else RETRY_INTERVAL
                         next_sync = time.monotonic() + interval
+                        # Alerts for the selected appliances work whether or not this does,
+                        # and it comes last because a rate limit here would hold up the sync.
+                        if time.monotonic() >= next_cleanup and not (
+                            await self._remove_subscriptions(psid, set(self.coordinators))
+                        ):
+                            next_cleanup = time.monotonic() + cleanup_delay
+                            cleanup_delay = min(cleanup_delay * 2, MAX_CLEANUP_INTERVAL)
                     delay = min(delay, max(1, next_sync - time.monotonic()))
                 # Firebase and appliance requests can fail independently.
                 except InvalidAuth:
@@ -347,7 +358,7 @@ class FcmAlerts:
 
     async def _sync(self, psid: str, token: str) -> bool:
         """Renew our own appliance registrations and subscribe to supported codes."""
-        succeeded = await self._remove_subscriptions(psid, set(self.coordinators))
+        succeeded = True
         # Appliances whose alerts depend on state they have not reported.
         waiting: list[str] = []
         ids = dict(self.entry.data.get("fcm_registration_ids", {}))
@@ -452,6 +463,7 @@ class FcmAlerts:
 
         def failed(_device_id: str, error: ApiError) -> None:
             self.last_error = type(error).__name__
+            _LOGGER.warning("Could not remove appliance alert subscriptions: %s", error)
 
         return await async_remove_alert_subscriptions(
             self.client, psid, ids.keys() - retain, removed, failed

@@ -531,10 +531,16 @@ async def test_cleanup_retains_failed_ids_and_only_removes_owned_subscriptions(
 @oven
 async def test_cleanup_clears_its_error_once_it_succeeds(hass, freezer, cloud_appliance, alerts):
     alerts._save(fcm_psid="own-psid", fcm_registration_ids={"removed-appliance": "ours"})
-    cloud_appliance.client.unsubscribe_all_alerts.side_effect = [ApiError("Offline"), None]
+    unsubscribe = cloud_appliance.client.unsubscribe_all_alerts
+    unsubscribe.side_effect = [ApiError("Offline"), ApiError("Offline"), None]
     alerts.start_cleanup()
     await hass.async_block_till_done()
     assert alerts.last_error == "ApiError"
+    await wait_a_pass(hass, freezer, 301)
+    assert unsubscribe.await_count == 2
+    # Each failure doubles the wait.
+    await wait_a_pass(hass, freezer, 301)
+    assert unsubscribe.await_count == 2
     await wait_a_pass(hass, freezer, 301)
     assert alerts.last_error is None
     assert alerts.entry.data["fcm_registration_ids"] == {}
@@ -939,6 +945,41 @@ async def test_refused_alert_subscriptions_raise_a_repair_until_they_work(
     await wait_a_pass(hass, freezer, 301)
     assert alerts.subscription_healthy
     assert firebase_issue(hass, entry) is None
+
+
+@fridge
+async def test_a_removed_appliance_that_cannot_be_unsubscribed_raises_no_repair(
+    hass, freezer, caplog, cloud_appliance, alerts, push_clients
+):
+    entry = cloud_appliance.entry
+    subscribe = cloud_appliance.client.subscribe_alerts
+    unsubscribe = cloud_appliance.client.unsubscribe_all_alerts
+
+    async def refuse(psid, device_id):
+        # Subscribing comes first, so a rate limit here cannot hold it up.
+        subscribe.assert_awaited_once()
+        raise ApiError("Sub-Zero returned HTTP 403.", status=403)
+
+    unsubscribe.side_effect = refuse
+    alerts._save(fcm_psid="own-psid", fcm_registration_ids={"removed-appliance": "ours"})
+    alerts.start()
+    await hass.async_block_till_done()
+    assert "removed-appliance" in entry.data["fcm_registration_ids"]
+    assert "Could not remove appliance alert subscriptions: Sub-Zero returned HTTP 403." in (
+        caplog.text
+    )
+    for count, delay in enumerate((300, 600, 1200), start=1):
+        await wait_a_pass(hass, freezer, delay - 60)
+        assert unsubscribe.await_count == count
+        await wait_a_pass(hass, freezer, 61)
+        assert unsubscribe.await_count == count + 1
+    assert alerts.subscription_healthy
+    assert firebase_issue(hass, entry) is None
+    subscribe.assert_awaited_once()
+
+    unsubscribe.side_effect = None
+    await wait_a_pass(hass, freezer, 2401)
+    assert entry.data["fcm_registration_ids"].keys() == {"appliance"}
 
 
 @fridge
