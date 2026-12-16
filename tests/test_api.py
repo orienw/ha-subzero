@@ -1184,14 +1184,14 @@ async def test_live_signalr_connection_stays_open_through_channel_reopens(
                 if len(snapshots) == 2:
                     break
             first, second = snapshots
-            assert await reopened == 1800
+            assert await reopened == 29 * 60
             next_delay, next_reopen = await channel_reopen_waits.get()
         assert first == second
         assert client.push_connected
         assert len(sockets) == 1 and not sockets[0].closed
         assert negotiations == ["/signal-r/negotiateUser", "/client/negotiate"]
         assert commands == ["open_cloud_async", "open_cloud_async"]
-        assert next_delay == 1800
+        assert next_delay == api.CHANNEL_REOPEN_INTERVAL
         assert not next_reopen.done()
     finally:
         reopened.cancel()
@@ -1275,7 +1275,7 @@ async def test_appliance_channels_reopen_without_reconnecting(
             assert await anext(stream) == ("test-fridge", api.ChannelOpened())
             assert await anext(stream) == ("test-oven", api.ChannelOpened())
             delay, resume = await channel_reopen_waits.get()
-            assert delay == 1800
+            assert delay == api.CHANNEL_REOPEN_INTERVAL
 
             # Appliance traffic and heartbeats do not postpone the scheduled reopen.
             await sockets[0].send_str(
@@ -1306,7 +1306,7 @@ async def test_appliance_channels_reopen_without_reconnecting(
                     )
                 assert client.open_channel.await_count == 4 + cycle * 2
                 delay, resume = await channel_reopen_waits.get()
-                assert delay == 1800
+                assert delay == api.CHANNEL_REOPEN_INTERVAL
             assert len(sockets) == 1
             assert client.push_connected
             client._request.assert_awaited_once()
@@ -1402,7 +1402,7 @@ async def test_channel_reopen_failures_preserve_delivery(
             client.open_channel.side_effect = [error, None]
             resume.set_result(None)
             delay, deferred = await channel_reopen_waits.get()
-            assert delay == (3600 if rate_limited else 1800)
+            assert delay == (3600 if rate_limited else api.CHANNEL_REOPEN_INTERVAL)
             assert client.open_channel.await_count == (3 if rate_limited else 4)
             assert [
                 (failure["error"], failure["reopen"])

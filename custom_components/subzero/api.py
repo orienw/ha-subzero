@@ -36,7 +36,8 @@ SEPARATOR = "\x1e"
 PING_INTERVAL = 15
 # Seconds before trying a full live-update service again, randomized up to double.
 CONNECTION_LIMIT_RETRY = 120
-CHANNEL_REOPEN_INTERVAL = 30 * 60
+# Match the Owner's App 4.7.1 keep-alive for appliance update channels.
+CHANNEL_REOPEN_INTERVAL = 29 * 60
 # Seconds after renewing the sign-in during which a refused request doesn't renew it again.
 REFUSED_RENEWAL_INTERVAL = 60
 
