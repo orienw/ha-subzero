@@ -330,6 +330,8 @@ class FcmAlerts:
                 except InvalidAuth:
                     self.last_error = "InvalidAuth"
                     self.subscription_healthy = False
+                    # Nothing retries until the next sign-in, which has its own prompt.
+                    async_report_firebase_alerts(self.hass, self.entry, None)
                     self.entry.async_start_reauth(self.hass)
                     return
                 except Exception as error:

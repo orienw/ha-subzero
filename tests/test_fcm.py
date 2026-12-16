@@ -22,7 +22,7 @@ from homeassistant.util import dt as dt_util
 
 from custom_components.subzero import async_remove_config_entry_device, async_remove_entry, fcm
 from custom_components.subzero.alert_loc_keys import ALERT_LOCATION_KEYS
-from custom_components.subzero.api import ApiError
+from custom_components.subzero.api import ApiError, RateLimited
 from custom_components.subzero.auth import InvalidAuth
 from custom_components.subzero.const import DOMAIN
 from custom_components.subzero.fcm import FcmAlerts, PushClient, header_parameter, parse_alert
@@ -1006,6 +1006,22 @@ async def test_a_refused_firebase_registration_is_tried_again(
 
 
 @fridge
+async def test_a_refused_sign_in_clears_the_repair(
+    hass, freezer, cloud_appliance, alerts, push_clients
+):
+    registration = cloud_appliance.client.alert_registration
+    registration.side_effect = ApiError("Rejected")
+    alerts.start()
+    await hass.async_block_till_done()
+    for _ in range(2):
+        await wait_a_pass(hass, freezer, 301)
+    assert firebase_issue(hass, cloud_appliance.entry) is not None
+    registration.side_effect = InvalidAuth("Expired")
+    await wait_a_pass(hass, freezer, 301)
+    assert firebase_issue(hass, cloud_appliance.entry) is None
+
+
+@fridge
 async def test_a_refused_sign_in_during_a_sync_shows_in_diagnostics(
     hass, freezer, cloud_appliance, alerts, push_clients
 ):
@@ -1145,6 +1161,30 @@ async def test_deselecting_every_appliance_clears_the_alerts_repair(hass, cloud_
     await hass.async_block_till_done()
     assert entry.state is ConfigEntryState.LOADED
     assert not entry.runtime_data.coordinators
+    assert firebase_issue(hass, entry) is None
+
+
+@fridge
+@pytest.mark.parametrize(
+    ("error", "state"),
+    [
+        (InvalidAuth("Expired"), ConfigEntryState.SETUP_ERROR),
+        (RateLimited(600), ConfigEntryState.SETUP_RETRY),
+    ],
+)
+async def test_a_failed_setup_clears_the_alerts_repair(
+    hass, cloud_appliance, alerts, push_clients, error, state
+):
+    entry = cloud_appliance.entry
+    hass.config_entries.async_update_entry(
+        entry, options={**entry.options, "firebase_alerts": True}
+    )
+    await hass.async_block_till_done()
+    async_report_firebase_alerts(hass, entry, "Home Assistant could not stay connected to Firebase")
+    cloud_appliance.client.appliances.side_effect = error
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert entry.state is state
     assert firebase_issue(hass, entry) is None
 
 

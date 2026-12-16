@@ -7,7 +7,7 @@ from functools import partial
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
@@ -61,7 +61,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: SubZeroConfigEntry) -> b
     except InvalidAuth as err:
         raise ConfigEntryAuthFailed(str(err)) from err
     account = SubZeroAccount(hass, entry, client)
-    await account.async_setup()
+    try:
+        await account.async_setup()
+    except ConfigEntryAuthFailed, ConfigEntryNotReady:
+        # Alerts don't run until setup succeeds, and Home Assistant reports that itself.
+        async_report_firebase_alerts(hass, entry, None)
+        raise
     entry.runtime_data = account
     if account.reload_required:
         hass.config_entries.async_schedule_reload(entry.entry_id)
