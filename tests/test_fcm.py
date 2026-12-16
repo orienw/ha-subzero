@@ -13,6 +13,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from firebase_messaging import FcmPushClient, FcmRegisterConfig
 from firebase_messaging.fcmpushclient import ErrorType
+from firebase_messaging.fcmregister import FcmRegister
 from firebase_messaging.proto.mcs_pb2 import DataMessageStanza
 from homeassistant.config_entries import ConfigEntryDisabler, ConfigEntryState
 from homeassistant.helpers import device_registry as dr
@@ -938,6 +939,29 @@ async def test_refused_alert_subscriptions_raise_a_repair_until_they_work(
     await wait_a_pass(hass, freezer, 301)
     assert alerts.subscription_healthy
     assert firebase_issue(hass, entry) is None
+
+
+@fridge
+async def test_a_refused_firebase_registration_is_tried_again(
+    hass, freezer, cloud_appliance, alerts, monkeypatch
+):
+    register = AsyncMock(side_effect=[None, {"token": "test-token"}])
+    for name, result in {
+        "gcm_check_in_and_register": {"android_id": "1", "security_token": "2"},
+        "gcm_check_in": {"androidId": "1"},
+        "fcm_install": {"token": "test-installation"},
+    }.items():
+        monkeypatch.setattr(FcmRegister, name, AsyncMock(return_value=result))
+    monkeypatch.setattr(FcmRegister, "fcm_register", register)
+    monkeypatch.setattr(PushClient, "start", AsyncMock())
+    alerts.start()
+    await hass.async_block_till_done()
+    assert not alerts.subscription_healthy
+    await wait_a_pass(hass, freezer, 301)
+    assert register.await_count == 2
+    assert alerts.subscription_healthy
+    saved = cloud_appliance.entry.data["fcm_credentials"]
+    assert saved["fcm"]["registration"] == {"token": "test-token"}
 
 
 @fridge

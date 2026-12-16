@@ -272,6 +272,10 @@ class FcmAlerts:
                             problem = "Home Assistant could not stay connected to Firebase"
                         await self._close_push()
                         credentials = copy.deepcopy(self.entry.data.get("fcm_credentials"))
+                        if credentials and not credentials["fcm"]["registration"]:
+                            # 0.4.5 saves credentials even when Firebase refuses to register
+                            # them, and then never registers again.
+                            credentials = None
                         if (
                             previous is not None
                             and previous.sequential_error_counters.get(ErrorType.LOGIN, 0) >= 3
