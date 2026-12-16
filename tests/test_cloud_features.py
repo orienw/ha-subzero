@@ -41,7 +41,6 @@ from tests.common import (
     setup_channel_events,
 )
 from tests.test_app_rules import DUAL_ZONE_WINE
-from tests.test_hood import HOOD_STATE
 from tests.test_ice_maker import ICE_STATE
 
 pytestmark = pytest.mark.usefixtures("enable_custom_integrations")
@@ -2127,21 +2126,38 @@ async def test_diagnostics_list_unrecognized_keys_without_values(hass, appliance
         assert private not in encoded
 
 
-async def test_every_setup_removes_kitchen_timer_start_sensors(hass, appliances):
+async def test_every_setup_removes_retired_entities(hass, appliances):
     entry = appliances.entry
     registry = er.async_get(hass)
+    light = registry.async_get("switch.oven_upper_oven_light")
     await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
     # Earlier versions created them, and so does a downgrade after this one ran.
     retired = [
-        registry.async_get_or_create("sensor", DOMAIN, f"oven_{key}", config_entry=entry)
-        for key in ("kitchen_timer_start_time", "kitchen_timer2_start_time")
+        registry.async_get_or_create(domain, DOMAIN, f"oven_{key}", config_entry=entry)
+        for domain, key in (
+            ("sensor", "kitchen_timer_start_time"),
+            ("sensor", "kitchen_timer2_start_time"),
+            ("fan", "fan_on"),
+            ("light", "light_on"),
+            ("switch", "halo_max_percent"),
+            ("switch", "delay_enabled"),
+            ("switch", "key_tone_on"),
+            ("switch", "user_lock_on"),
+            ("number", "delay_off_duration"),
+            ("select", "auto_sensivity"),
+            ("sensor", "filter_count"),
+            ("sensor", "filter_max_count"),
+        )
     ]
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
     for entity in retired:
         assert registry.async_get(entity.entity_id) is None
     assert entry.minor_version == 3
+    assert registry.async_get(light.entity_id).id == light.id
+    assert hass.states.get(light.entity_id).state == "off"
+    appliances.client.set_property.assert_not_called()
 
 
 async def test_minor_upgrade_removes_only_retired_entities(hass, appliances):
@@ -2802,8 +2818,8 @@ async def test_offline_appliances_make_their_entities_unavailable(hass, applianc
 
 @pytest.mark.parametrize(
     "cloud_appliance",
-    [HOOD_STATE, ICE_STATE, DUAL_ZONE_WINE],
-    ids=["hood", "ice-maker", "wine"],
+    [ICE_STATE, DUAL_ZONE_WINE],
+    ids=["ice-maker", "wine"],
     indirect=True,
 )
 async def test_other_offline_appliances_make_their_entities_unavailable(hass, cloud_appliance):

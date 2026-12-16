@@ -30,6 +30,7 @@ from .const import (
     WRITABLE_BOOLEAN_KEYS,
     WRITABLE_INTEGER_KEYS,
 )
+from .controls import is_hood
 
 API_BASE = "https://prod.iot.subzero.com"
 SEPARATOR = "\x1e"
@@ -72,6 +73,7 @@ class Appliance:
     id: str
     name: str
     temperature_unit: str | None
+    is_hood: bool = False
 
 
 @dataclass(frozen=True)
@@ -865,6 +867,7 @@ class SubZeroClient:
                     device["id"],
                     device.get("name") or "Sub-Zero",
                     device.get("temperatureUnitForAppliance"),
+                    is_hood=is_hood(device),
                 )
             )
         return appliances

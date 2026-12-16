@@ -675,16 +675,43 @@ async def test_closing_dialog_during_code_check_keeps_the_session_until_it_retur
     assert detach.call_count == 1
 
 
-async def test_no_appliances(hass, tokens):
+@pytest.mark.parametrize("appliances", [[], [Appliance("hood", "Kitchen", None, is_hood=True)]])
+async def test_no_appliances(hass, tokens, appliances):
     with (
         patch("custom_components.subzero.config_flow.SubZeroLogin.login", return_value=tokens),
-        patch("custom_components.subzero.api.SubZeroClient.appliances", return_value=[]),
+        patch("custom_components.subzero.api.SubZeroClient.appliances", return_value=appliances),
     ):
         result = await hass.config_entries.flow.async_init(
             DOMAIN, context={"source": "user"}, data=CREDENTIALS
         )
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "no_appliances"
+
+
+async def test_hoods_are_omitted_from_setup_and_configure(hass, tokens):
+    appliances = [*APPLIANCES, Appliance("hood", "Kitchen", None, is_hood=True)]
+    with (
+        patch("custom_components.subzero.config_flow.SubZeroLogin.login", return_value=tokens),
+        patch("custom_components.subzero.api.SubZeroClient.appliances", return_value=appliances),
+    ):
+        setup = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": "user"}, data=CREDENTIALS
+        )
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            version=2,
+            data={
+                "tokens": token_state(tokens),
+                "devices": {**DEVICES, "hood": {"name": "Kitchen"}},
+            },
+        )
+        entry.add_to_hass(hass)
+        options = await hass.config_entries.options.async_init(entry.entry_id)
+    for result in (setup, options):
+        schema = result["data_schema"]
+        assert schema({})["device_ids"] == list(DEVICES)
+        selector = next(iter(schema.schema.values()))
+        assert [item["value"] for item in selector.config["options"]] == list(DEVICES)
 
 
 @pytest.mark.parametrize(("legacy", "malformed"), [(True, False), (False, False), (False, True)])

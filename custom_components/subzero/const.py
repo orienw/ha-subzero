@@ -133,24 +133,7 @@ DEPENDENT_ENTITY_KEYS = {
 ICE_KEYS = ("ice_maker_on", "max_ice_on", "night_ice_on")
 ICE_MODES = {"Max ice": "max_ice_on", "Night ice": "night_ice_on"}
 ICE_DELAY_KEYS = {"delay_start_offset", "delay_duration", "delay_recurring"}
-HOOD_SWITCHES = {
-    "delay_enabled": "Delayed shutoff",
-    "key_tone_on": "Button tones",
-    "user_lock_on": "Control lock",
-}
-HOOD_BOOLEAN_KEYS = {"fan_on", "light_on", *HOOD_SWITCHES}
-HOOD_INTEGER_RANGES = {
-    "fan_speed": (0, 4),
-    "light_percent": (5, 100),
-    "color_level": (0, 100),
-    "halo_max_percent": (0, 30),
-    "auto_sensivity": (-1, 2),
-    "delay_off_duration": (0, 719 * 60000),
-}
-HOOD_SENSITIVITY = {"Off": -1, "Low": 0, "Medium": 1, "High": 2}
-HALO_ON_PERCENT = 30
 ICE_MAKER_SERIES = 21
-HOOD_SERIES = 23
 CRISP_MANUAL_MODE = 0
 ICE_CLEAN_STAGES = {
     0: "Off",
@@ -338,9 +321,22 @@ OVEN_TEMPERATURE_RANGES = {
         for series in (4, 8, 15)
     },
 }
-# Ovens report kitchen timer start times that are not when the timer started, and the
-# app never reads them.
-RETIRED_ENTITY_KEYS = ("kitchen_timer_start_time", "kitchen_timer2_start_time")
+RETIRED_ENTITY_KEYS = (
+    # Ovens report start times that do not match when the timer started.
+    "kitchen_timer_start_time",
+    "kitchen_timer2_start_time",
+    # Former Wolf hood controls and sensors.
+    "fan_on",
+    "light_on",
+    "halo_max_percent",
+    "delay_enabled",
+    "key_tone_on",
+    "user_lock_on",
+    "delay_off_duration",
+    "auto_sensivity",
+    "filter_count",
+    "filter_max_count",
+)
 KITCHEN_TIMERS = {
     "kitchen_timer_duration": "kitchen_timer",
     "kitchen_timer2_duration": "kitchen_timer2",
@@ -385,7 +381,6 @@ WASH_STATUSES = {
 }
 
 WRITABLE_BOOLEAN_KEYS = {
-    *HOOD_BOOLEAN_KEYS,
     *FRIDGE_MODE_KEYS,
     *ICE_KEYS,
     "air_filter_on",
@@ -395,7 +390,6 @@ WRITABLE_BOOLEAN_KEYS = {
     "wash_cycle_on",
 }
 WRITABLE_INTEGER_KEYS = {
-    *HOOD_INTEGER_RANGES,
     *SETPOINT_KEYS,
     *WINE_SETPOINT_KEYS,
     *FRIDGE_ENUM_OPTIONS,
@@ -443,11 +437,8 @@ FAULT_METADATA_APPLIES_TO_BY_SERIES = {
     20: "cove2",
     21: "dice",
     22: "ngix",
-    23: "pvii",
 }
 SENSOR_KEYS = {
-    "filter_count",
-    "filter_max_count",
     "ice_maker_clean_stage",
     "next_clean_cycles",
     "delay_duration",
@@ -476,7 +467,6 @@ SENSOR_KEYS = {
     *NETWORK_KEYS,
 }
 BINARY_KEYS = {
-    *HOOD_BOOLEAN_KEYS,
     "ice_door_ajar",
     "water_filter_inserted",
     "delay_active",

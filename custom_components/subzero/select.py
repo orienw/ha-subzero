@@ -14,7 +14,6 @@ from .const import (
     DISHWASHER_MODES,
     DOOR_AJAR_TIMEOUTS,
     FRIDGE_ENUM_OPTIONS,
-    HOOD_SENSITIVITY,
     ICE_KEYS,
     ICE_MODES,
     MANUAL_COOK_MODES,
@@ -41,7 +40,6 @@ MODES = {
     "Long vacation": "long_vacation_on",
 }
 ENUM_OPTIONS = {
-    "auto_sensivity": HOOD_SENSITIVITY,
     **FRIDGE_ENUM_OPTIONS,
     "cav_cook_mode": COOK_MODES,
     "cav2_cook_mode": COOK_MODES,
@@ -54,11 +52,6 @@ ENUM_OPTIONS = {
     },
 }
 
-AUTO_SENSITIVITY_DESCRIPTIONS = (
-    SelectEntityDescription(
-        key="auto_sensivity", name="Automatic fan sensitivity", icon="mdi:fan-auto"
-    ),
-)
 ICE_MAKER_DESCRIPTIONS = (
     SelectEntityDescription(key="ice_maker_mode", name="Ice maker", icon="mdi:ice-pop"),
 )
@@ -114,7 +107,6 @@ async def async_setup_entry(
 
     # Entities write state in this order within one update, and automations can observe it.
     for descriptions, entity_class, supported in (
-        (AUTO_SENSITIVITY_DESCRIPTIONS, SubZeroEnumSelect, control_supported),
         (
             ICE_MAKER_DESCRIPTIONS,
             SubZeroIceMakerSelect,

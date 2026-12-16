@@ -69,7 +69,6 @@ from .controls import (
     ice_mode,
     ice_mode_properties,
     is_dishwasher,
-    is_hood,
     is_ice_maker,
     is_oven,
     operating_mode_keys,
@@ -527,7 +526,7 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
                     "Cove"
                     if is_dishwasher(self.data)
                     else "Wolf"
-                    if is_oven(self.data) or is_hood(self.data)
+                    if is_oven(self.data)
                     else "Sub-Zero"
                 ),
                 "model": self.data["appliance_model"],

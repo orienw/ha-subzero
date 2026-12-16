@@ -28,6 +28,7 @@ from .const import (
     RECONNECT_DELAY,
     STATUS_POLL_INTERVALS,
 )
+from .controls import is_hood
 from .coordinator import SubZeroCoordinator
 from .faults import SubZeroFaultsCoordinator
 
@@ -73,6 +74,17 @@ def selected_devices(entry: ConfigEntry) -> dict[str, dict]:
     return entry.options.get("devices", entry.data["devices"])
 
 
+@callback
+def deselect_devices(hass: HomeAssistant, entry: ConfigEntry, device_ids: set[str]) -> bool:
+    devices = selected_devices(entry)
+    remaining = {key: device for key, device in devices.items() if key not in device_ids}
+    if len(remaining) == len(devices):
+        return False
+    return hass.config_entries.async_update_entry(
+        entry, options={**entry.options, "devices": remaining}
+    )
+
+
 class SubZeroAccount:
     """Share account tokens and one notification stream across selected appliances."""
 
@@ -81,6 +93,7 @@ class SubZeroAccount:
         self.entry = entry
         self.client = client
         self.alerts = None
+        self.reload_required = False
         self.options_lock = asyncio.Lock()
         self.coordinators = {
             device_id: SubZeroCoordinator(hass, entry, client, device_id, device)
@@ -94,7 +107,6 @@ class SubZeroAccount:
             for device_id, coordinator in self.coordinators.items()
         }
         self._initial_states = {device_id: asyncio.Event() for device_id in self.coordinators}
-        self._verification_order = cycle(self.coordinators.values())
         self._verifications: dict[str, asyncio.Task] = {}
         self._state_check_interval: int | None = None
         self._outage_checks = False
@@ -115,10 +127,16 @@ class SubZeroAccount:
         except ApiError as error:
             metadata_error = error
         else:
-            units = {appliance.id: appliance.temperature_unit for appliance in appliances}
-            for coordinator in self.coordinators.values():
-                if coordinator.device_id in units:
-                    coordinator.device["temperature_unit"] = units[coordinator.device_id]
+            for appliance in appliances:
+                coordinator = self.coordinators.get(appliance.id)
+                if coordinator is None:
+                    continue
+                if appliance.is_hood:
+                    del self.coordinators[appliance.id]
+                    del self.fault_coordinators[appliance.id]
+                    del self._initial_states[appliance.id]
+                else:
+                    coordinator.device["temperature_unit"] = appliance.temperature_unit
             devices = {
                 device_id: dict(coordinator.device)
                 for device_id, coordinator in self.coordinators.items()
@@ -132,6 +150,9 @@ class SubZeroAccount:
                     self.hass.config_entries.async_update_entry(
                         self.entry, data={**self.entry.data, "devices": devices}
                     )
+        if not self.coordinators:
+            return
+        self._verification_order = cycle(self.coordinators.values())
         self.entry.async_create_background_task(self.hass, self.listen(), "Sub-Zero notifications")
         try:
             try:
@@ -150,6 +171,13 @@ class SubZeroAccount:
                 except ConfigEntryNotReady as error:
                     coordinator.data = {}
                     errors.append((coordinator, error))
+            # If only the status identified a hood, reload with the new selection.
+            # Timers and confirmed readings belong to the original connection.
+            hoods = {key for key, item in self.coordinators.items() if is_hood(item.data)}
+            if hoods:
+                deselect_devices(self.hass, self.entry, hoods)
+                self.reload_required = True
+                return
             errors = [
                 (coordinator, error)
                 for coordinator, error in errors

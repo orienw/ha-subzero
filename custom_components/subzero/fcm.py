@@ -358,11 +358,9 @@ class FcmAlerts:
                 family = 2
             elif is_fridge(data) or is_wine(data) or is_ice_maker(data):
                 family = 1
-            elif appliance_type(data) is None:
-                waiting.append(coordinator.device["name"])
-                continue
             else:
-                # Hoods do not have an appliance alert family in the app.
+                if appliance_type(data) is None:
+                    waiting.append(coordinator.device["name"])
                 continue
             desired = {
                 code: key for code, key in ALERT_LOCATION_KEYS.items() if code // 100 == family

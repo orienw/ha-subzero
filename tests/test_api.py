@@ -467,6 +467,22 @@ async def test_invalid_appliance_list_reports_connection_failure(api_server, tok
             await api.SubZeroClient(session, "test-key", tokens).appliances()
 
 
+@pytest.mark.parametrize("field", ["applianceId", "applianceType", "appliance_type"])
+async def test_appliance_list_identifies_hoods_by_type(api_server, tokens, field):
+    api_server["response"] = {
+        "devices": [
+            {"id": "one", "name": "Kitchen", field: "33.23.1.1"},
+            {"id": "two", "name": "Kitchen", field: "23.255.255"},
+            {"id": "three", "name": "Hood", field: "23.8.1.1"},
+            {"id": "four", field: None},
+            {"id": "five", field: "unknown"},
+        ]
+    }
+    async with aiohttp.ClientSession() as session:
+        appliances = await api.SubZeroClient(session, "test-key", tokens).appliances()
+    assert [appliance.id for appliance in appliances if appliance.is_hood] == ["one", "two"]
+
+
 async def test_appliance_list_account_mismatch_is_logged(api_server, tokens, caplog):
     caplog.set_level(logging.DEBUG, logger="custom_components.subzero.api")
     api_server["response"] = {
@@ -938,6 +954,8 @@ async def test_control_writes_use_the_authenticated_app_envelope(hass, control_s
     [
         ("", False),
         ("unit_on", False),
+        ("fan_on", True),
+        ("fan_speed", 2),
         ("cav_light_on", 1),
         ("remote_svc_reg_token", "private"),
         ("air_filter_on", 1),
@@ -986,7 +1004,7 @@ async def test_failed_control_request_is_not_automatically_retried(control_serve
     assert len(control_server["requests"]) == 1
 
 
-@pytest.mark.parametrize("appliance_type", ["1.15.1.1", "1.21.1.1", "1.23.1.1"])
+@pytest.mark.parametrize("appliance_type", ["1.15.1.1", "1.21.1.1"])
 def test_every_supported_control_passes_the_write_allowlist(appliance_type):
     """Entity tests replace the client, so only this catches a control the API would refuse."""
     data = {**dict.fromkeys(STATE_KEYS), "appliance_type": appliance_type}

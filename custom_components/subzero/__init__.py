@@ -13,12 +13,18 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .account import SubZeroAccount, firebase_alerts_enabled, selected_devices, token_saver
+from .account import (
+    SubZeroAccount,
+    deselect_devices,
+    firebase_alerts_enabled,
+    selected_devices,
+    token_saver,
+)
 from .api import ApiError, SubZeroClient
 from .app_config import SUBSCRIPTION_KEY
 from .auth import InvalidAuth
 from .const import DISHWASHER_SWITCHES, DOMAIN, RETIRED_ENTITY_KEYS
-from .controls import excluded_entity_keys
+from .controls import excluded_entity_keys, is_hood
 from .coordinator import SubZeroCoordinator
 from .fcm import FcmAlerts, async_remove_alert_subscriptions
 from .repairs import async_report_firebase_alerts
@@ -32,8 +38,6 @@ PLATFORMS = [
     Platform.SWITCH,
     Platform.CLIMATE,
     Platform.BUTTON,
-    Platform.FAN,
-    Platform.LIGHT,
     Platform.EVENT,
 ]
 type SubZeroConfigEntry = ConfigEntry[SubZeroAccount]
@@ -59,10 +63,21 @@ async def async_setup_entry(hass: HomeAssistant, entry: SubZeroConfigEntry) -> b
     account = SubZeroAccount(hass, entry, client)
     await account.async_setup()
     entry.runtime_data = account
+    if account.reload_required:
+        hass.config_entries.async_schedule_reload(entry.entry_id)
+        return True
     registry = dr.async_get(hass)
+    hoods_during_setup: set[str] = set()
 
     @callback
     def update_device(coordinator: SubZeroCoordinator) -> None:
+        # The first usable appliance type can arrive after setup.
+        if is_hood(coordinator.data):
+            if entry.state is ConfigEntryState.SETUP_IN_PROGRESS:
+                hoods_during_setup.add(coordinator.device_id)
+            else:
+                deselect_devices(hass, entry, {coordinator.device_id})
+            return
         registry.async_get_or_create(
             config_entry_id=entry.entry_id,
             **coordinator.device_fields,
@@ -72,6 +87,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: SubZeroConfigEntry) -> b
         update_device(coordinator)
         entry.async_on_unload(coordinator.async_add_listener(partial(update_device, coordinator)))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    # Until the options listener is installed, schedule one reload for the whole selection.
+    if hoods_during_setup and deselect_devices(hass, entry, hoods_during_setup):
+        hass.config_entries.async_schedule_reload(entry.entry_id)
+        return True
     identifiers = {(DOMAIN, device_id) for device_id in account.coordinators}
     for device in dr.async_entries_for_config_entry(registry, entry.entry_id):
         if not device.identifiers.intersection(identifiers):
@@ -131,6 +150,9 @@ def _async_start_alerts(hass: HomeAssistant, entry: SubZeroConfigEntry) -> None:
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: SubZeroConfigEntry) -> bool:
+    if entry.runtime_data.reload_required:
+        # Setup ended before forwarding any platforms or starting alerts.
+        return True
     unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unloaded:
         account = entry.runtime_data
@@ -147,19 +169,10 @@ async def async_remove_config_entry_device(
     hass: HomeAssistant, entry: SubZeroConfigEntry, device_entry: dr.DeviceEntry
 ) -> bool:
     """Deselect the appliance just as Configure does, including alert cleanup on reload."""
-    devices = selected_devices(entry)
-    remaining = {
-        key: device
-        for key, device in devices.items()
-        if (DOMAIN, key) not in device_entry.identifiers
-    }
-    if len(remaining) == len(devices):
-        # A failed reload can leave a deselected appliance in the device registry.
-        return True
     # A loaded entry's listener can start the reload during async_update_entry.
     loaded = entry.state is ConfigEntryState.LOADED
-    hass.config_entries.async_update_entry(entry, options={**entry.options, "devices": remaining})
-    if not loaded:
+    device_ids = {key for domain, key in device_entry.identifiers if domain == DOMAIN}
+    if deselect_devices(hass, entry, device_ids) and not loaded:
         hass.config_entries.async_schedule_reload(entry.entry_id)
     return True
 

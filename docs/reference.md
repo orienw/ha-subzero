@@ -9,7 +9,6 @@ Detailed behavior for entities, controls, actions, events, availability, and dia
 - [Dedicated ice makers](#dedicated-ice-makers)
 - [Ovens](#ovens)
 - [Induction ranges](#induction-ranges)
-- [Hoods](#hoods)
 - [Dishwashers](#dishwashers)
 - [Events and Firebase alerts](#events-and-firebase-alerts)
 - [Actions](#actions)
@@ -143,20 +142,6 @@ Connected Wolf induction ranges can report **Cooktop**, **Cooktop lock** (On whe
 Each reported zone (1 through 7) can show whether it is on, detects a pan or heat, or is bridged to another zone. **Cooktop zone 1 power level**, for example, shows the range's raw level without units. Use **Cooktop zone 1** to check whether that zone is on. Its heat indicator and power level can differ from its on/off state.
 
 Cloud updates can be delayed or missed. For reminders, [read appliance status](#subzeroread_status) before checking the zone. Do not rely on these sensors for safety.
-
-## Hoods
-
-Hoods provide a **Fan** entity (four speeds: 25%, 50%, 75%, and 100%; setting 0% turns the fan off) and a **Task light** entity when reported.
-
-| Control | Range or options |
-| --- | --- |
-| **Task light** brightness | 5 to 100% (when reported) |
-| **Task light** color temperature | 2700 to 5000 K (when reported with brightness) |
-| **Delayed shutoff duration** | 0 to 719 minutes |
-| **Automatic fan sensitivity** | `Off`, `Low`, `Medium`, `High` |
-| Switches | **Halo light** (On/Off), **Delayed shutoff**, **Button tones**, **Control lock** |
-
-Brightness and color-temperature requests outside the supported ranges are clamped to the nearest limit. **Hood filter usage** and **Hood filter allowance** are reported as durations; reset the filter counter at the hood. Hoods do not have Firebase appliance alerts.
 
 ## Dishwashers
 

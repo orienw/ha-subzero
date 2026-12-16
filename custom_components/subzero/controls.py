@@ -22,10 +22,6 @@ from .const import (
     EXCLUDED_PROPERTIES,
     FRIDGE_ENUM_OPTIONS,
     FRIDGE_MODE_KEYS,
-    HALO_ON_PERCENT,
-    HOOD_BOOLEAN_KEYS,
-    HOOD_INTEGER_RANGES,
-    HOOD_SERIES,
     HUMIDITY_LABELS,
     ICE_KEYS,
     ICE_MAKER_SERIES,
@@ -79,7 +75,7 @@ def uptime_seconds(value: str) -> int | None:
 
 
 def appliance_type(data: dict) -> tuple[int, int, int, int] | None:
-    value = data.get("appliance_type")
+    value = data.get("appliance_type") or data.get("applianceType") or data.get("applianceId")
     if not isinstance(value, str):
         return None
     parts = value.split(".")
@@ -90,6 +86,11 @@ def appliance_type(data: dict) -> tuple[int, int, int, int] | None:
     return tuple(int(part) for part in parts)
 
 
+def is_hood(data: dict) -> bool:
+    parts = appliance_type(data)
+    return parts is not None and parts[1] == 23
+
+
 def is_fridge(data: dict) -> bool:
     return bool(SETPOINT_KEYS.intersection(data))
 
@@ -97,11 +98,6 @@ def is_fridge(data: dict) -> bool:
 def is_ice_maker(data: dict) -> bool:
     parts = appliance_type(data)
     return parts is not None and parts[1] == ICE_MAKER_SERIES
-
-
-def is_hood(data: dict) -> bool:
-    parts = appliance_type(data)
-    return parts is not None and parts[1] == HOOD_SERIES
 
 
 def excluded_properties(data: dict) -> set[str]:
@@ -206,8 +202,6 @@ def supports_control(data: dict, key: str) -> bool:
         return f"{prefix}_active" in data and f"{prefix}_end_time" in data
     if key not in data:
         return False
-    if key in HOOD_BOOLEAN_KEYS or key in HOOD_INTEGER_RANGES:
-        return is_hood(data)
     if is_ice_maker(data) and key in {"ice_maker_on", "door_ajar_timeout"}:
         return True
     if key.startswith(("cav_", "cav2_")):
@@ -351,9 +345,6 @@ def control_matches(
             and value in ACCENT_LIGHT_LABELS
             and ACCENT_LIGHT_LABELS.get(data[key]) == ACCENT_LIGHT_LABELS[value]
         )
-    if key == "halo_max_percent" and value:
-        # The app treats any nonzero halo level as on.
-        return is_int(data.get(key)) and data[key] != 0
     if key not in KITCHEN_TIMERS:
         if key.endswith("_unit_on") and value is False:
             ready = key.replace("unit_on", "remote_ready")
@@ -526,18 +517,6 @@ def _validate_boolean(data: dict, key: str, value) -> None:
         raise ServiceValidationError("The setting requires an on/off value.")
 
 
-def _validate_hood_integer(data: dict, key: str, value) -> None:
-    lower, upper = HOOD_INTEGER_RANGES[key]
-    if not is_int(value) or not lower <= value <= upper:
-        raise ServiceValidationError("The setting is outside the hood's range.")
-    if not is_int(data[key]):
-        raise ServiceValidationError("The current hood setting is unknown.")
-    if key == "halo_max_percent" and value not in {0, HALO_ON_PERCENT}:
-        raise ServiceValidationError("Halo lighting supports only on or off.")
-    if key == "delay_off_duration" and value % 60000:
-        raise ServiceValidationError("Enter a whole number of minutes.")
-
-
 def _validate_fridge_enum(data: dict, key: str, value) -> None:
     options = (
         accent_light_options(data) if key == "accent_light_level" else FRIDGE_ENUM_OPTIONS[key]
@@ -644,8 +623,6 @@ def validate_control_properties(
             raise ServiceValidationError("The appliance does not report this setting.")
         if key in WRITABLE_BOOLEAN_KEYS:
             _validate_boolean(state, key, value)
-        elif key in HOOD_INTEGER_RANGES:
-            _validate_hood_integer(state, key, value)
         elif key in FRIDGE_ENUM_OPTIONS:
             _validate_fridge_enum(state, key, value)
         elif key in {"wash_cycle", "mode"}:

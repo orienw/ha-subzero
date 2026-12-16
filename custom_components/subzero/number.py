@@ -1,4 +1,4 @@
-"""Refrigeration and probe setpoints, hood shutoff delay, and oven kitchen timers."""
+"""Refrigeration setpoints, oven probe targets, and kitchen timers."""
 
 from datetime import UTC, datetime, timedelta
 
@@ -21,7 +21,6 @@ from .controls import (
     crisper_manual_enabled,
     freezer_setpoint_enabled,
     is_finite_number,
-    is_int,
     probe_setpoint_enabled,
     supports_control,
     temperature_range,
@@ -29,16 +28,6 @@ from .controls import (
 )
 from .entity import SubZeroEntity, async_setup_entities
 
-DELAY_OFF_DESCRIPTION = NumberEntityDescription(
-    key="delay_off_duration",
-    name="Delayed shutoff duration",
-    icon="mdi:timer-outline",
-    mode=NumberMode.BOX,
-    native_min_value=0,
-    native_max_value=719,
-    native_step=1,
-    native_unit_of_measurement=UnitOfTime.MINUTES,
-)
 TEMPERATURE_DESCRIPTIONS = (
     *(
         NumberEntityDescription(
@@ -95,13 +84,6 @@ async def async_setup_entry(
     async_setup_entities(
         entry,
         async_add_entities,
-        (DELAY_OFF_DESCRIPTION,),
-        SubZeroDelayOffNumber,
-        lambda coordinator, description: supports_control(coordinator.data, description.key),
-    )
-    async_setup_entities(
-        entry,
-        async_add_entities,
         TEMPERATURE_DESCRIPTIONS,
         SubZeroTemperatureNumber,
         lambda coordinator, description: (
@@ -119,36 +101,10 @@ async def async_setup_entry(
 
 
 class _SubZeroNumber(SubZeroEntity, NumberEntity):
-    def _encode_value(self, value: float) -> int:
-        return round(value)
-
     async def async_set_native_value(self, value: float) -> None:
         if not is_finite_number(value):
             raise ServiceValidationError("Enter a valid number.")
-        await self.coordinator.async_set_properties(
-            {self.entity_description.key: self._encode_value(value)}
-        )
-
-
-class SubZeroDelayOffNumber(_SubZeroNumber):
-    @property
-    def native_value(self) -> float | None:
-        value = self.coordinator.data.get(self.entity_description.key)
-        return value / 60000 if is_int(value) else None
-
-    @property
-    def available(self) -> bool:
-        data = self.coordinator.data
-        key = self.entity_description.key
-        return (
-            self.coordinator.last_update_success
-            and supports_control(data, key)
-            and is_int(data[key])
-            and 0 <= data[key] <= 719 * 60000
-        )
-
-    def _encode_value(self, value: float) -> int:
-        return round(value) * 60000
+        await self.coordinator.async_set_properties({self.entity_description.key: round(value)})
 
 
 class SubZeroTemperatureNumber(_SubZeroNumber):

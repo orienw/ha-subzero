@@ -161,7 +161,7 @@ class SubZeroConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 for entry in self._async_current_entries()
             ):
                 return self.async_abort(reason="already_configured")
-            appliances = await client.appliances()
+            appliances = [item for item in await client.appliances() if not item.is_hood]
         except InvalidAuth:
             return await self._async_return_to_user("invalid_auth")
         except RateLimited:
@@ -487,18 +487,20 @@ class SubZeroOptionsFlow(config_entries.OptionsFlow):
                     )
                 )
                 appliances = await client.appliances()
-                configured = configured_devices(self.hass, entry.entry_id)
+                excluded = configured_devices(self.hass, entry.entry_id)
+                # A previously selected hood must not come back as a missing appliance.
+                excluded.update(appliance.id for appliance in appliances if appliance.is_hood)
                 self._devices = {
                     appliance.id: {
                         "name": current.get(appliance.id, {}).get("name") or appliance.name,
                         "temperature_unit": appliance.temperature_unit,
                     }
                     for appliance in appliances
-                    if appliance.id not in configured
+                    if appliance.id not in excluded
                 }
                 self._missing = current.keys() - self._devices.keys()
                 for device_id, device in current.items():
-                    if device_id not in configured:
+                    if device_id not in excluded:
                         self._devices.setdefault(device_id, device)
             except InvalidAuth:
                 entry.async_start_reauth(self.hass)

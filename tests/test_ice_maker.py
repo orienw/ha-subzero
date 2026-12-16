@@ -208,7 +208,7 @@ async def test_ice_delay_stops_on_refusal_or_rate_limit(cloud_appliance, error, 
 
 
 async def test_ice_capabilities_are_checked_again_before_writing(hass, cloud_appliance):
-    await cloud_appliance.update({"appliance_type": "23.255.255"})
+    await cloud_appliance.update({"appliance_type": "17.8.2.0"})
     with pytest.raises(ServiceValidationError, match="does not report"):
         await cloud_appliance.coordinator.async_set_ice_delay(3600)
     assert hass.states.get("select.kitchen_ice_maker").state == "unavailable"

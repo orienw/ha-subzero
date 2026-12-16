@@ -28,7 +28,6 @@ Entities are created automatically from what each appliance reports, and new ent
 | [Dedicated ice makers](docs/reference.md#dedicated-ice-makers) | Ice maker on/off, status sensor, delay schedules, door status and door-open delay, water filter status, cleaning progress, Sabbath mode, failsafe, and winterization flags |
 | [Wolf ovens](docs/reference.md#ovens) | Separate controls per cavity, cooking modes, remote start, interior lights, meat probes, preheat status, cooking and kitchen timers, broil level, and Gourmet program status |
 | [Wolf induction ranges](docs/reference.md#induction-ranges) | Oven features plus read-only cooktop and lock status, pan detection, and per-zone on/off, heat, bridge, and power level sensors |
-| [Wolf hoods](docs/reference.md#hoods) | Four-speed fan, task-light brightness and color temperature, halo light, automatic fan sensitivity, delayed shutoff, button tones, control lock, and filter usage |
 | [Cove dishwashers](docs/reference.md#dishwashers) | Cycle and mode selection, remote start and cancel, delayed start, wash options, cycle status and end time, door status, rinse aid, and softener salt |
 
 Every appliance also includes an **Active faults** diagnostic sensor (refreshed every 30 minutes, and shortly after fault alerts or **Service required** changes, while Home Assistant polling is enabled) and an **Appliance event** entity for alerts, plus a **Wi-Fi signal** sensor when the appliance reports signal strength.
@@ -36,6 +35,8 @@ Every appliance also includes an **Active faults** diagnostic sensor (refreshed 
 Temperatures are shown and controlled in your preferred Home Assistant unit. Setpoints set from Home Assistant are rounded to whole degrees Fahrenheit.
 
 **Appliances that will not appear:** Models that [cannot connect to Sub-Zero's cloud](https://www.subzero-wolf.com/assistance/answers/multi-brand/sub-zero-group-owners-app-cannot-find-appliance) (including Wolf convection steam ovens, speed ovens, microwaves, and standalone cooktops) cannot be added to Home Assistant.
+
+Wolf hoods are no longer supported. Upgrading removes their entities, so update any automations that use them. If a hood still appears in the appliance list, leave it unselected or deselect it in **Configure**.
 
 ## Setup
 
@@ -86,7 +87,7 @@ Several appliances enforce safety interlocks or require a specific mode before H
 - **Wolf ovens:** Turn on **Remote Ready** at the oven before each remote start; opening the door cancels it. Choose the cooking mode and temperature in Home Assistant (including on newer E series and M series ovens) and press **Start oven**. On older E series and M series ovens, set the mode and temperature at the oven first, then press **Start oven**. Broil, Convection broil, Proof, Self clean, and Gourmet must be started at the oven. See [Wolf's Remote Ready guide](https://www.subzero-wolf.com/assistance/answers/wolf/m-series-oven/sub-zero-group-owners-app---set-up-remote-access).
 - **Cove dishwashers:** Choose the wash cycle and options, hold **ENTER** for five seconds, and close the door within four seconds when prompted to enable **Remote Ready**; opening the door cancels it. Selecting a cycle does not start the wash; press **Start wash cycle** to begin. Cycle and mode can only be changed while the dishwasher is idle or waiting to start. See [Cove's Remote Ready guide](https://www.subzero-wolf.com/assistance/answers/cove/dishwasher/cove-dishwasher-remote-ready-feature).
 
-See the [reference guide](docs/reference.md) for temperature ranges, timers, probes, hood controls, and model-specific details.
+See the [reference guide](docs/reference.md) for temperature ranges, timers, probes, and model-specific details.
 
 ## Automations and alerts
 
@@ -125,7 +126,7 @@ For [all event types and a double oven preheat example](docs/reference.md#events
 
 If you rely on timely alerts for timers, preheating, or finished wash cycles, enable **Firebase appliance alerts** in **Configure**. It can deliver an alert while the live connection is recovering, before the next status read. Home Assistant suppresses duplicate alerts automatically. Sensor readings still come from live updates and status reads.
 
-Hoods have no Firebase alerts. **Service required**, **Appliance fault**, and **Feedback request** alerts arrive only through live updates or notification history.
+**Service required**, **Appliance fault**, and **Feedback request** alerts arrive only through live updates or notification history.
 
 ### Confirming state before sending reminders
 

@@ -937,6 +937,143 @@ async def test_firmware_updates_device_registry_without_reload(hass, loaded, pus
     assert registry.async_get(device.id).sw_version == "2.0"
 
 
+@pytest.mark.parametrize("source", ["list", "status", "push"])
+async def test_hood_excluded_when_its_type_becomes_known(hass, loaded, source):
+    entry, client, updates, _, _ = loaded
+    await hass.config_entries.async_unload(entry.entry_id)
+    hass.config_entries.async_update_entry(
+        entry,
+        options={
+            "devices": {
+                **entry.data["devices"],
+                "hood": {"name": "Hood", "temperature_unit": None},
+            },
+            "firebase_alerts": True,
+        },
+    )
+    client.appliances.return_value.append(Appliance("hood", "Hood", None, is_hood=source == "list"))
+    client.appliance_faults.reset_mock()
+    client.watched.clear()
+
+    async def state(device_id):
+        if device_id != "hood":
+            return client.state.return_value
+        if source != "status":
+            raise ApiError("Unavailable")
+        return {"appliance_model": "TEST", "appliance_type": "33.23.1.1", "service_required": True}
+
+    client.state.side_effect = state
+    with patch("custom_components.subzero.FcmAlerts") as alerts:
+        alerts.return_value.stop = AsyncMock()
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        if source == "push":
+            await updates.put(
+                (
+                    "hood",
+                    StateUpdate({"appliance_model": "TEST", "appliance_type": "23.1.1"}, full=True),
+                )
+            )
+            await hass.async_block_till_done()
+        assert set(alerts.call_args.args[3]) == {"test-fridge"}
+    assert set(entry.options["devices"]) == {"test-fridge"}
+    assert set(entry.runtime_data.coordinators) == {"test-fridge"}
+    assert set(entry.runtime_data.fault_coordinators) == {"test-fridge"}
+    if source == "list":
+        assert client.watched == [["test-fridge"]]
+        assert call("hood") not in client.state.await_args_list
+    else:
+        assert client.watched == [["test-fridge", "hood"], ["test-fridge"]]
+    if source != "push":
+        assert call("hood") not in client.appliance_faults.await_args_list
+    registry = dr.async_get(hass)
+    assert registry.async_get_device_by_identifier((DOMAIN, "hood"), entry.entry_id) is None
+    assert hass.states.get("sensor.kitchen_refrigerator_setpoint").state == "38"
+
+
+@pytest.mark.parametrize("during_setup", [True, False])
+async def test_hoods_identified_together_reload_once(hass, loaded, during_setup):
+    entry, client, updates, _, _ = loaded
+    await hass.config_entries.async_unload(entry.entry_id)
+    hoods = {"first": {"name": "First"}, "second": {"name": "Second"}}
+    hass.config_entries.async_update_entry(
+        entry, options={"devices": {**entry.data["devices"], **hoods}}
+    )
+    client.watched.clear()
+
+    def identify_hoods():
+        for device_id in hoods:
+            updates.put_nowait((device_id, StateUpdate({"appliance_type": "23.1.1"}, full=False)))
+
+    forward = hass.config_entries.async_forward_entry_setups
+
+    async def forward_platforms(config_entry, platforms):
+        if during_setup:
+            identify_hoods()
+            await asyncio.sleep(0)
+        await forward(config_entry, platforms)
+
+    with patch.object(hass.config_entries, "async_forward_entry_setups", forward_platforms):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+    if not during_setup:
+        identify_hoods()
+    await hass.async_block_till_done()
+    assert client.watched == [["test-fridge", *hoods], ["test-fridge"]]
+    assert set(entry.options["devices"]) == {"test-fridge"}
+
+
+async def test_removing_a_hood_during_setup_reconfirms_the_fridge(hass, loaded, freezer, caplog):
+    entry, client, _, _, _ = loaded
+    await hass.config_entries.async_unload(entry.entry_id)
+    hass.config_entries.async_update_entry(
+        entry,
+        options={"devices": {**entry.data["devices"], "hood": {"name": "Hood"}}},
+    )
+    fridge = dict(client.state.return_value)
+
+    async def watch(device_ids):
+        client.push_connected = True
+        try:
+            # Only the fridge channel opens. The hood's type comes from its status read.
+            yield "test-fridge", ChannelOpened()
+            await asyncio.Future()
+        finally:
+            client.push_connected = False
+            fridge["ref_door_ajar"] = True
+
+    async def state(device_id):
+        if device_id == "hood":
+            return {"appliance_model": "TEST", "appliance_type": "33.23.1.1"}
+        return dict(fridge)
+
+    client.watch = watch
+    client.state.side_effect = state
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert fridge["ref_door_ajar"] is True
+    assert entry.runtime_data.coordinators["test-fridge"].live_updates_established
+    assert hass.states.get("binary_sensor.kitchen_refrigerator_door").state == "on"
+    freezer.tick(121)
+    async_fire_time_changed(hass, dt_util.utcnow())
+    await hass.async_block_till_done()
+    assert "Error requesting subzero Hood data" not in caplog.text
+
+
+async def test_only_saved_appliance_is_a_hood(hass, loaded):
+    entry, client, _, _, _ = loaded
+    client.appliances.return_value = [Appliance("test-fridge", "Kitchen", None, is_hood=True)]
+    client.state.reset_mock()
+    client.watched.clear()
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.LOADED
+    assert not entry.runtime_data.coordinators
+    assert not client.watched
+    client.state.assert_not_awaited()
+    assert not dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
+    assert not er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)
+
+
 @pytest.mark.parametrize("options", [False, True])
 async def test_reload_refreshes_saved_units(hass, loaded, options):
     entry, client, _, _, _ = loaded
