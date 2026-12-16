@@ -26,7 +26,7 @@ Entities are created automatically from what each appliance reports, and new ent
 | [Refrigerators and freezers](docs/reference.md#refrigerators-and-wine-storage) | Temperature setpoints and climate entities, door sensors, air and water filters, air filter reset, ice maker modes, Sabbath and vacation modes, crisper settings, humidity control, night mode, accent lighting, air purification, internal water dispenser, and door-open delay |
 | [Wine storage](docs/reference.md#refrigerators-and-wine-storage) | Per-zone temperature setpoints, climate entities, display temperatures, door sensors, temperature alerts, and operating modes |
 | [Dedicated ice makers](docs/reference.md#dedicated-ice-makers) | Ice maker on/off, status sensor, delay schedules, door status and door-open delay, water filter status, cleaning progress, Sabbath mode, failsafe, and winterization flags |
-| [Wolf ovens](docs/reference.md#ovens) | Separate controls per cavity, cooking modes, remote start, interior lights, meat probes, preheat status, cooking and kitchen timers, broil level, and Gourmet program status |
+| [Wolf ovens](docs/reference.md#ovens) | A climate entity for each cavity, temperature setpoints and readings, cooking modes, remote start, interior lights, meat probes, preheat status, cooking and kitchen timers, broil level, and Gourmet program status |
 | [Wolf induction ranges](docs/reference.md#induction-ranges) | Oven features plus read-only cooktop and lock status, pan detection, and per-zone on/off, heat, bridge, and power level sensors |
 | [Cove dishwashers](docs/reference.md#dishwashers) | Cycle and mode selection, remote start and cancel, delayed start, wash options, cycle status and end time, door status, rinse aid, and softener salt |
 
@@ -35,8 +35,6 @@ Every appliance also includes an **Active faults** diagnostic sensor (refreshed 
 Temperatures are shown and controlled in your preferred Home Assistant unit. Setpoints set from Home Assistant are rounded to whole degrees Fahrenheit.
 
 **Appliances that will not appear:** Models that [cannot connect to Sub-Zero's cloud](https://www.subzero-wolf.com/assistance/answers/multi-brand/sub-zero-group-owners-app-cannot-find-appliance) (including Wolf convection steam ovens, speed ovens, microwaves, and standalone cooktops) cannot be added to Home Assistant.
-
-Wolf hoods are no longer supported. Upgrading removes their entities, so update any automations that use them. If a hood still appears in the appliance list, leave it unselected or deselect it in **Configure**.
 
 ## Setup
 
@@ -64,17 +62,17 @@ This integration is listed in the default Home Assistant Marketplace and HACS ca
 
 ## Configuration
 
-To check your last sign-in date or sign in again, go to **Settings → Devices & services → Sub-Zero**, open the menu for your account, and select **Reconfigure**. The form shows the date in Home Assistant’s time zone when available. Sign in with the same account to keep your appliance selection, entities, and settings.
+To check your last sign-in date or sign in again, go to **Settings → Devices & services → Sub-Zero**, open the menu for your account, and select **Reconfigure**. When available, the form shows the date in Home Assistant's time zone. Sign in with the same account to keep your appliance selection, entities, and settings.
 
-Open **Configure** on the Sub-Zero integration at any time to adjust your setup:
+Open **Configure** on the Sub-Zero integration to choose which appliances to monitor and how to receive updates.
 
 <img src="docs/images/configure.png" alt="Sub-Zero Configure dialog with appliance selection, Firebase alerts, and state check interval" width="480">
 
-- **Appliances:** Select newly connected appliances or deselect ones you no longer want to monitor. If Sub-Zero returns a list that omits a saved appliance, it stays selected and is marked **not listed on account**.
-- **State check interval:** Updates normally arrive live via cloud push, so periodic checks default to **No periodic checks**. You can choose a 1-, 2-, 5-, or 10-minute interval as a safety net to catch missed updates. While live updates are unavailable or waiting to start, the integration automatically checks reachable appliances every minute until live updates are confirmed, regardless of this setting.
-- **Firebase appliance alerts:** Optional and off by default. Turn this on for a second way to receive alerts if live updates are interrupted. It works with your existing alert automations and leaves notifications from the Sub-Zero Group Owner's App unchanged.
+- Under **Appliances**, select the appliances you want to monitor. If Sub-Zero omits a saved appliance from your account list, Home Assistant keeps it selected and marks it **(not listed on account)**. Leave it checked if you expect it to return, or uncheck it to remove it from Home Assistant.
+- **Firebase appliance alerts** are off by default. Turn them on for a second way to receive alerts if live updates are interrupted. They work with your existing alert automations and leave notifications from the Sub-Zero Group Owner's App unchanged.
+- **State check interval** defaults to **No periodic checks** because updates normally arrive live. To catch missed updates, choose an interval of 1, 2, 5, or 10 minutes. While live updates are unavailable or waiting to start, the integration checks reachable appliances every minute regardless of this setting.
 
-You can also choose **Delete** from an appliance’s device page. Deleting or deselecting an appliance removes its device, entities, and Home Assistant alert subscriptions. It stays in your Sub-Zero account, and you can add it back in **Configure**.
+You can also choose **Delete** on an appliance's device page. Deleting or deselecting an appliance removes its Home Assistant device, entities, and alert subscriptions. It does not remove the appliance from your Sub-Zero account. You can add it back in **Configure** as long as Sub-Zero lists it.
 
 If you turn off Home Assistant's built-in **Enable polling for updates** system option for this integration, scheduled state checks (including automatic one-minute checks while live updates are unavailable), alert follow-up reads, and automatic **Active faults** refreshes are all paused.
 
@@ -163,9 +161,9 @@ The [status read](docs/reference.md#subzeroread_status) waits for Home Assistant
 
 - **An appliance is unavailable or its state looks stale:** While live updates are not established, readings stay available for up to two minutes and turn unavailable if neither a status read nor a full live update refreshes state in time. While Home Assistant polling is enabled, automatic one-minute checks keep reachable appliances available as long as status reads succeed, though values can be up to a minute old and brief changes between checks will not be seen. Run **Sub-Zero: Read appliance status** to request fresh state, verify the appliance is online in the Sub-Zero Group Owner's App, and consider enabling a **State check interval** in **Configure** if updates are frequently missed. You can also enable the disabled **State confirmed** diagnostic sensor to see when state was last confirmed.
 - **A control is unavailable or refuses changes:** Check the appliance interlocks under "Using the controls" above, such as **Remote Ready** on ovens and dishwashers, **Max ice** on freezers, and **Manual** crisper temperature mode. While live updates are not established for an appliance, controls also read status first and refuse changes if that read fails.
-- **An appliance is missing:** Confirm the model is cloud-connected (see "What it supports" above), and open **Configure** to make sure it is checked.
+- **An appliance is missing:** Check the [list of supported appliances](#what-it-supports) and confirm your appliance is connected to Sub-Zero's cloud. Open **Configure** and make sure the appliance is selected.
 - **Repair says "Firebase appliance alerts aren't working":** This appears after three consecutive failures. Firebase alerts use a separate channel from regular appliance updates, and the repair clears automatically once alerts succeed again. To stop trying, turn off **Firebase appliance alerts** in **Configure**.
-- **Home Assistant asks you to sign in again:** Follow the prompt or select **Reconfigure** from your account menu under **Settings → Devices & services → Sub-Zero**. Sign in with the same account to restore your appliances and keep your entities and settings. The prompt clears when the integration finishes reloading. Sub-Zero ends each sign-in after 90 days regardless of use, and the prompt can appear sooner if Sub-Zero refuses to renew your sign-in. Home Assistant can't sign in for you because it doesn't save your password.
+- **Home Assistant asks you to sign in again:** Follow the prompt or select **Reconfigure** from your account menu under **Settings → Devices & services → Sub-Zero**. Sign in with the same account to restore your appliances and keep your entities and settings. The prompt clears when the integration finishes reloading. Sub-Zero ends each sign-in after 90 days regardless of use, and the prompt can appear sooner if Sub-Zero refuses to renew your sign-in. Home Assistant cannot sign in for you because it does not save your password.
 
 ### Reporting a bug
 
