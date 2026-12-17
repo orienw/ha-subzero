@@ -17,7 +17,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 
-from custom_components.subzero.api import ApiError, RateLimited, StateUpdate
+from custom_components.subzero.api import ApiError, ApplianceOffline, RateLimited, StateUpdate
 from custom_components.subzero.coordinator import SubZeroCoordinator
 from tests.common import async_fire_time_changed
 
@@ -336,6 +336,29 @@ async def test_recovery_reads_again_when_the_channel_opens_around_its_read(fridg
     assert client.state.await_count == 2
 
 
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (RateLimited(300), "off"),
+        (ApplianceOffline(), "unavailable"),
+        (ApiError("Channel refused"), "unavailable"),
+    ],
+)
+async def test_only_a_deferred_channel_open_preserves_the_original_grace(
+    hass, freezer, fridge, error, expected
+):
+    coordinator, _ = fridge
+    coordinator.async_transport_error(ApiError("Stream disconnected"))
+    await hass.async_block_till_done()
+    freezer.tick(90)
+    coordinator.on_channel_error(error)
+    assert hass.states.get(DOOR).state == expected
+    freezer.tick(31)
+    async_fire_time_changed(hass, dt_util.utcnow())
+    await hass.async_block_till_done()
+    assert hass.states.get(DOOR).state == "unavailable"
+
+
 async def test_entities_are_told_when_the_channel_opens_again(fridge):
     coordinator, _ = fridge
     coordinator.async_transport_error(ApiError("Stream disconnected"))
@@ -472,6 +495,29 @@ async def test_failed_read_with_concurrent_snapshot_fails_without_marking_unavai
     else:
         assert hass.states.get(DOOR).state == "on"
         assert hass.states.get(SETPOINT).state == "39"
+
+
+async def test_snapshot_during_offline_check_keeps_the_channel(hass, freezer, fridge):
+    coordinator, client = fridge
+    freezer.tick(1)
+    pushed = snapshot(client.state.return_value, ref_door_ajar=True)
+    read_during(coordinator, client, pushed, error=ApplianceOffline())
+    await coordinator.async_verify_state()
+    assert hass.states.get(DOOR).state == "on"
+    assert coordinator.live_updates_established
+    client.retry_channel.assert_not_called()
+
+
+async def test_read_started_before_appliance_went_offline_cannot_restore_it(hass, fridge):
+    coordinator, client = fridge
+    reading, release = blocked_read(client)
+    check = asyncio.create_task(coordinator.async_verify_state())
+    await reading.wait()
+    coordinator.on_channel_error(ApplianceOffline())
+    release.set()
+    await check
+    assert hass.states.get(DOOR).state == "unavailable"
+    assert not coordinator.live_updates_established
 
 
 @pytest.mark.parametrize("after", ["nothing", "snapshot", "channel-error"])

@@ -21,6 +21,7 @@ from custom_components.subzero.api import (
     ApiError,
     Appliance,
     ApplianceFault,
+    ApplianceOffline,
     StateUpdate,
     token_state,
 )
@@ -331,6 +332,46 @@ async def test_air_filter_reset_reports_errors(hass, appliances, error):
     if isinstance(error, InvalidAuth):
         flows = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
         assert flows[0]["context"]["source"] == "reauth"
+
+
+@pytest.mark.parametrize("command", ["set", "cancel", "reset"])
+async def test_offline_control_stops_after_one_request(appliances, command):
+    client = appliances.client
+    device = "dishwasher" if command == "cancel" else "fridge"
+    coordinator = appliances.entry.runtime_data.coordinators[device]
+    if command == "cancel":
+        await appliances.update(device, {"wash_cycle_on": False, "wash_status": 7})
+    elif command == "reset":
+        await appliances.update(device, {"air_filter_pct_remaining": 10})
+    write = client.reset_air_filter if command == "reset" else client.set_property
+    write.side_effect = ApplianceOffline()
+    client.state.reset_mock()
+    with pytest.raises(HomeAssistantError, match="offline"):
+        if command == "cancel":
+            await coordinator.async_cancel_wash()
+        elif command == "reset":
+            await coordinator.async_reset_air_filter()
+        else:
+            await coordinator.async_set_properties({"ref_set_temp": 39})
+    write.assert_awaited_once()
+    client.state.assert_not_awaited()
+    assert not coordinator.last_update_success
+    client.retry_channel.assert_called_once_with(device)
+
+
+async def test_offline_control_error_keeps_a_concurrent_snapshot(appliances):
+    coordinator = appliances.entry.runtime_data.coordinators["fridge"]
+
+    async def write(device_id, key, value):
+        await appliances.update(device_id, appliances.states[device_id], full=True)
+        raise ApplianceOffline()
+
+    appliances.client.set_property.side_effect = write
+    with pytest.raises(HomeAssistantError, match="offline"):
+        await coordinator.async_set_properties({"ref_set_temp": 39})
+    appliances.client.set_property.assert_awaited_once()
+    appliances.client.retry_channel.assert_not_called()
+    assert coordinator.last_update_success
 
 
 async def test_queued_air_filter_reset_rechecks_capability(appliances):

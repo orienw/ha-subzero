@@ -4,7 +4,7 @@ import asyncio
 
 import pytest
 
-from custom_components.subzero.api import ApiError
+from custom_components.subzero.api import ApiError, ApplianceOffline
 from custom_components.subzero.coordinator import PushLink
 
 
@@ -232,6 +232,20 @@ async def test_refused_channel_needs_a_read_after_it_reopens():
         link.cancel_grace()
         await asyncio.gather(*tasks, return_exceptions=True)
     assert expired == []
+
+
+@pytest.mark.parametrize("offline", [True, False])
+async def test_only_an_offline_report_invalidates_a_read_on_an_open_channel(offline):
+    link, _, _ = make_link()
+    link.channel_opened()
+    epoch = link.epoch
+    error = ApplianceOffline() if offline else ApiError("Channel refused")
+    link.channel_failed(error)
+    assert link.epoch == epoch + int(offline)
+    assert link.channel_refused
+    assert not link.channel_open
+    link.channel_failed(error)
+    assert link.epoch == epoch + int(offline)
 
 
 async def test_stream_failure_replaces_a_refused_channel():

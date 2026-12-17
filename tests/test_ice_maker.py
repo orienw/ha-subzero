@@ -9,7 +9,7 @@ import voluptuous as vol
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import device_registry as dr
 
-from custom_components.subzero.api import ApiError, RateLimited, token_state
+from custom_components.subzero.api import ApiError, ApplianceOffline, RateLimited, token_state
 from custom_components.subzero.auth import InvalidAuth
 from custom_components.subzero.const import DOMAIN
 from tests.common import MockConfigEntry
@@ -192,6 +192,7 @@ async def test_cancelled_ice_delay_still_refreshes_status(hass, cloud_appliance,
     [
         InvalidAuth("Expired"),
         RateLimited(60),
+        ApplianceOffline(),
         ApiError("Sub-Zero returned HTTP 401.", status=401),
         ApiError("Sub-Zero returned HTTP 403.", status=403),
     ],
@@ -205,6 +206,9 @@ async def test_ice_delay_stops_on_refusal_or_rate_limit(cloud_appliance, error, 
     with pytest.raises(HomeAssistantError):
         await cloud_appliance.coordinator.async_set_ice_delay(3600, end_current=end_current)
     assert cloud_appliance.client.state.await_count == reads
+    if isinstance(error, ApplianceOffline):
+        assert not cloud_appliance.coordinator.last_update_success
+        cloud_appliance.client.retry_channel.assert_called_once_with("appliance")
 
 
 async def test_ice_capabilities_are_checked_again_before_writing(hass, cloud_appliance):

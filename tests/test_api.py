@@ -1133,6 +1133,30 @@ async def test_http_500_without_ok_message_is_an_error(control_server, tokens):
     assert len(control_server["requests"]) == 1
 
 
+@pytest.mark.parametrize("method", ["state", "open_channel"])
+async def test_offline_appliance_response(hass, control_server, tokens, method):
+    message = json.dumps({"errorCode": 404103, "message": "private-device"})
+    control_server.update(status=404, response={"detail": json.dumps({"Message": message})})
+    client = api.SubZeroClient(async_get_clientsession(hass), "test-key", tokens)
+    with pytest.raises(api.ApplianceOffline, match="offline") as caught:
+        await getattr(client, method)("test-fridge")
+    assert caught.value.status == 404
+    assert "private-device" not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "response",
+    ["Not found", {"detail": "invalid"}, {"detail": {"Message": {"errorCode": 404001}}}],
+)
+async def test_other_command_404s_keep_the_http_error(hass, control_server, tokens, response):
+    control_server.update(status=404, response=response)
+    client = api.SubZeroClient(async_get_clientsession(hass), "test-key", tokens)
+    with pytest.raises(api.ApiError, match="HTTP 404") as caught:
+        await client.state("test-fridge")
+    assert not isinstance(caught.value, api.ApplianceOffline)
+    assert caught.value.status == 404
+
+
 @pytest.mark.parametrize("user_id", ["test-owner", "TEST-OWNER"])
 async def test_live_signalr_connection_stays_open_through_channel_reopens(
     hass, aiohttp_server, monkeypatch, socket_enabled, user_id, channel_reopen_waits
@@ -1442,6 +1466,140 @@ async def test_channel_reopen_failures_preserve_delivery(
     finally:
         await stream.aclose()
     assert deferred.cancelled()
+
+
+@pytest.mark.parametrize("source", ["reopen", "status"])
+async def test_offline_appliance_retries_on_the_same_connection(
+    notification_stream, channel_reopen_waits, monkeypatch, source
+):
+    client, _, _, sockets = notification_stream
+    # Channel changes must reach the listener without waiting for a heartbeat.
+    monkeypatch.setattr(api, "PING_INTERVAL", 15)
+    monkeypatch.setattr(api, "RECONNECT_DELAY", 0.01)
+    monkeypatch.setattr(api.random, "uniform", lambda *_: 0)
+    stream = client.watch(["test-fridge", "test-oven"])
+    offline = api.ApplianceOffline()
+    try:
+        async with asyncio.timeout(2):
+            assert await anext(stream) == ("test-fridge", api.ChannelOpened())
+            assert await anext(stream) == ("test-oven", api.ChannelOpened())
+            _, resume = await channel_reopen_waits.get()
+            client.open_channel.reset_mock()
+            if source == "reopen":
+                client.open_channel.side_effect = [offline, None, offline, None]
+                resume.set_result(None)
+                assert await anext(stream) == ("test-fridge", offline)
+            else:
+                client.open_channel.side_effect = [offline, None]
+                client.retry_channel("test-fridge")
+            assert await anext(stream) == ("test-fridge", offline)
+            assert await anext(stream) == ("test-fridge", api.ChannelOpened())
+            attempts = [call.args[0] for call in client.open_channel.await_args_list]
+            assert attempts == (["test-fridge", "test-oven"] if source == "reopen" else []) + [
+                "test-fridge",
+                "test-fridge",
+            ]
+            assert len(sockets) == 1
+            assert client.push_connected
+    finally:
+        await stream.aclose()
+
+
+async def test_each_appliance_retries_independently_and_a_read_wakes_its_retry(
+    notification_stream, monkeypatch
+):
+    client, _, _, sockets = notification_stream
+    monkeypatch.setattr(api, "PING_INTERVAL", 0.01)
+    monkeypatch.setattr(api.random, "uniform", lambda *_: 0)
+    monkeypatch.setattr(api, "RECONNECT_DELAY", 900)
+    offline = api.ApplianceOffline()
+    client.open_channel.side_effect = [None, offline, None, None]
+    stream = client.watch(["test-fridge", "test-oven"])
+    try:
+        async with asyncio.timeout(2):
+            assert await anext(stream) == ("test-fridge", api.ChannelOpened())
+            assert await anext(stream) == ("test-oven", offline)
+            # The oven has a long wait left. The fridge just went offline.
+            monkeypatch.setattr(api, "RECONNECT_DELAY", 0.01)
+            client.retry_channel("test-fridge")
+            assert await anext(stream) == ("test-fridge", api.ChannelOpened())
+            # A manual read now shows that the oven is reachable too.
+            client._request.return_value = {"appliance_model": "MODEL"}
+            await client.state("test-oven")
+            assert await anext(stream) == ("test-oven", api.ChannelOpened())
+            assert client.open_channel.await_count == 4
+            assert len(sockets) == 1
+    finally:
+        await stream.aclose()
+
+
+async def test_queued_channel_errors_precede_partial_updates_for_other_appliances(tokens):
+    client = api.SubZeroClient(MagicMock(), "test-key", tokens)
+    offline = api.ApplianceOffline()
+    client.open_channel = AsyncMock(side_effect=[None, offline])
+    frames = asyncio.Queue()
+    properties = {"cav_light_on": True}
+    frame = json.dumps(notification(properties, device="test-oven")) + api.SEPARATOR
+    frames.put_nowait(aiohttp.WSMessage(aiohttp.WSMsgType.TEXT, frame, ""))
+    socket = MagicMock(receive=frames.get)
+    stream = api._SignalRWatch(client, socket, ["test-fridge", "test-oven"], "").run()
+    try:
+        assert await anext(stream) == ("test-fridge", api.ChannelOpened())
+        # The update clears the oven's pending retry. Delivering the earlier
+        # error last would leave the oven unavailable without a retry.
+        assert await anext(stream) == ("test-oven", offline)
+        assert await anext(stream) == ("test-oven", api.StateUpdate(properties, full=False))
+    finally:
+        await stream.aclose()
+
+
+async def test_successful_read_supersedes_queued_offline_report(
+    notification_stream, channel_reopen_waits
+):
+    client, _, _, _ = notification_stream
+    stream = client.watch(["test-fridge"])
+    try:
+        async with asyncio.timeout(2):
+            assert await anext(stream) == ("test-fridge", api.ChannelOpened())
+            _, resume = await channel_reopen_waits.get()
+            client.open_channel.side_effect = [api.ApplianceOffline(), None]
+            resume.set_result(None)
+            # The renewal failed but the listener hasn't consumed its error yet.
+            await channel_reopen_waits.get()
+            client._request.return_value = {"appliance_model": "MODEL"}
+            await client.state("test-fridge")
+            assert await anext(stream) == ("test-fridge", api.ChannelOpened())
+    finally:
+        await stream.aclose()
+
+
+async def test_snapshot_during_reopen_supersedes_offline_error(
+    notification_stream, channel_reopen_waits
+):
+    client, _, _, sockets = notification_stream
+    stream = client.watch(["test-fridge"])
+    release = asyncio.Event()
+    snapshot = {"appliance_model": "MODEL", "ref_door_ajar": True}
+
+    async def reopen(device_id):
+        await sockets[0].send_str(json.dumps(notification(snapshot, full=True)) + api.SEPARATOR)
+        await release.wait()
+        raise api.ApplianceOffline()
+
+    try:
+        async with asyncio.timeout(5):
+            assert await anext(stream) == ("test-fridge", api.ChannelOpened())
+            _, resume = await channel_reopen_waits.get()
+            client.open_channel.side_effect = reopen
+            resume.set_result(None)
+            assert await anext(stream) == ("test-fridge", api.StateUpdate(snapshot, full=True))
+            release.set()
+            await channel_reopen_waits.get()
+            update = {"ref_door_ajar": False}
+            await sockets[0].send_str(json.dumps(notification(update)) + api.SEPARATOR)
+            assert await anext(stream) == ("test-fridge", api.StateUpdate(update, full=False))
+    finally:
+        await stream.aclose()
 
 
 async def test_channel_reopen_auth_failure_reaches_the_listener(

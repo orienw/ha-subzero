@@ -5,7 +5,7 @@ What the coordinator guarantees, and what it does not:
 - State is the latest observation. A status read replaces it, and live updates are
   laid over it as they arrive. Nothing orders a read against an update that arrives
   while the read is in flight, so the update stands. A reply that spans the stream
-  ending, or the appliance's channel opening, is not published.
+  ending, the channel opening, or an explicit offline report is not published.
 - Live updates are either established for an appliance or they are not. They stop
   being established when the stream is lost, the appliance's update channel is
   refused, or a status read completes before the channel has opened. They are
@@ -22,7 +22,7 @@ import asyncio
 import logging
 import random
 import time
-from collections.abc import AsyncIterator, Callable, Coroutine
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from contextlib import asynccontextmanager
 from datetime import datetime, tzinfo
 from typing import Any
@@ -41,6 +41,7 @@ from homeassistant.util import dt as dt_util
 
 from .api import (
     ApiError,
+    ApplianceOffline,
     RateLimited,
     StateUpdate,
     SubZeroClient,
@@ -157,6 +158,9 @@ class PushLink:
 
     def channel_failed(self, error: ApiError) -> None:
         """Record that the appliance's update channel was refused."""
+        if self.channel_open and isinstance(error, ApplianceOffline):
+            # A read started before the appliance went offline may be stale.
+            self.epoch += 1
         self.error = error
         self.channel_open = False
         self.channel_refused = True
@@ -346,9 +350,22 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
 
     @callback
     def on_channel_error(self, error: ApiError) -> None:
+        if isinstance(error, RateLimited) and self._push.in_grace:
+            # Deferring an open during reconnection does not end the grace period.
+            return
         self._push.channel_failed(error)
         self.cancel_recovery()
         self.async_set_update_error(error)
+
+    @callback
+    def _appliance_offline(self, error: ApplianceOffline) -> None:
+        # A power cycle can lose the appliance's channel while the account
+        # stream stays connected. Reopen it before recovery.
+        if self.receiving_live_updates:
+            self.client.retry_channel(self.device_id)
+            self.on_channel_error(error)
+        else:
+            self.async_set_update_error(error)
 
     @callback
     def on_account_error(self, error: Exception) -> None:
@@ -573,6 +590,17 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
             await self.async_read_status()
             self._command_generation = self._push.epoch
 
+    async def _async_send_command(self, command: Awaitable[object]) -> None:
+        """Stop retries on an explicit offline response from a control."""
+        epoch = self._push.epoch
+        confirmed_before = self.confirmed_at
+        try:
+            await command
+        except ApplianceOffline as error:
+            if self._push.epoch == epoch and self.confirmed_at is confirmed_before:
+                self._appliance_offline(error)
+            raise HomeAssistantError(str(error)) from error
+
     async def async_set_properties(self, properties: dict, *, force: bool = False) -> None:
         """Serialize writes and confirm their result from appliance state.
 
@@ -687,7 +715,7 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
         async with self._command("reset the air filter"):
             if not supports_air_filter_reset(self.data):
                 raise ServiceValidationError("The appliance does not report an air filter.")
-            await self.client.reset_air_filter(self.device_id)
+            await self._async_send_command(self.client.reset_air_filter(self.device_id))
             await self.async_refresh()
 
     async def async_set_operating_mode(self, selected: str | None) -> None:
@@ -738,7 +766,9 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
             try:
                 async with asyncio.timeout(CONTROL_CONFIRM_TIMEOUT):
                     try:
-                        await self.client.set_property(self.device_id, key, value)
+                        await self._async_send_command(
+                            self.client.set_property(self.device_id, key, value)
+                        )
                     except RateLimited:
                         raise
                     except ApiError as error:
@@ -808,10 +838,10 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
                 raise ServiceValidationError("There is no active ice delay to end.")
             try:
                 if end_current:
-                    await self.client.exit_ice_delay(self.device_id)
+                    await self._async_send_command(self.client.exit_ice_delay(self.device_id))
                 else:
-                    await self.client.set_ice_delay(
-                        self.device_id, duration, start_offset, recurring
+                    await self._async_send_command(
+                        self.client.set_ice_delay(self.device_id, duration, start_offset, recurring)
                     )
             except RateLimited:
                 raise
@@ -911,8 +941,9 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
         report_error = bool(self._pending_read_error_requests)
         self._pending_read_error_requests.clear()
         confirmed_before = self.confirmed_at
+        pending = PendingRead(self._push.epoch)
         try:
-            reply, pending = await self._async_fetch_state()
+            reply = await self._async_fetch_state(pending)
         except Exception as error:
             if not isinstance(error, UpdateFailed | ConfigEntryAuthFailed):
                 _LOGGER.exception("Unexpected error fetching %s data", self.name)
@@ -921,16 +952,22 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
             snapshot_arrived = (
                 isinstance(error, UpdateFailed)
                 and self.last_update_success
-                and self.confirmed_at != confirmed_before
+                and self.confirmed_at is not confirmed_before
             )
-            background_failure = (
+            if deferred or snapshot_arrived:
+                return result
+            if isinstance(error.__cause__, ApplianceOffline):
+                if pending.epoch == self._push.epoch:
+                    self._appliance_offline(error.__cause__)
+                return result
+            if (
                 not report_error
                 and isinstance(error, UpdateFailed)
                 and self.last_update_success
                 and (self.client.push_connected or self._push.in_grace)
-            )
-            if not deferred and not background_failure and not snapshot_arrived:
-                self.async_set_update_error(error)
+            ):
+                return result
+            self.async_set_update_error(error)
             return result
         self.unrecognized_keys.update(reply.keys() - STATE_KEYS)
         if pending.epoch != self._push.epoch:
@@ -947,8 +984,7 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
         self._process_events(data, history=True)
         return StateRead(request, confirmed_at, epoch=pending.epoch)
 
-    async def _async_fetch_state(self) -> tuple[dict, PendingRead]:
-        pending = PendingRead(self._push.epoch)
+    async def _async_fetch_state(self, pending: PendingRead) -> dict:
         self._active_read = pending
         try:
             started = time.monotonic()
@@ -971,7 +1007,7 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
             )
             if pending.error is not None:
                 raise pending.error
-            return reply, pending
+            return reply
         except InvalidAuth as error:
             raise ConfigEntryAuthFailed(str(error)) from error
         except RateLimited as error:

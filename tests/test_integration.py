@@ -25,6 +25,7 @@ from custom_components.subzero.api import (
     SEPARATOR,
     ApiError,
     Appliance,
+    ApplianceOffline,
     ChannelOpened,
     ConnectionLimitReached,
     RateLimited,
@@ -230,6 +231,61 @@ async def test_verification_failure_preserves_available_push_state(hass, loaded)
     assert client.state.await_count == 3
     assert hass.states.get("binary_sensor.kitchen_refrigerator_door").state == "off"
     assert coordinator.verification_stats["last_success"] is not None
+
+
+async def test_offline_appliances_recover_individually_on_a_working_stream(
+    hass, oven_loaded, freezer, caplog
+):
+    entry, client, updates = oven_loaded
+    hass.config_entries.async_update_entry(
+        entry, options={**entry.options, "status_poll_interval": 120}
+    )
+    await hass.async_block_till_done()
+    account = entry.runtime_data
+    connections = list(client.watched)
+    door = "binary_sensor.kitchen_refrigerator_door"
+    light = "switch.wall_oven_oven_light"
+    assert hass.states.get(door).state == hass.states.get(light).state == "off"
+    client.state.reset_mock()
+    client.state.side_effect = ApplianceOffline()
+
+    # The checks are staggered. Losing one appliance leaves the other working.
+    freezer.tick(61)
+    async_fire_time_changed(hass, dt_util.utcnow())
+    await hass.async_block_till_done()
+    assert hass.states.get(door).state == "unavailable"
+    assert hass.states.get(light).state == "off"
+    await updates.put(("test-oven", StateUpdate({"cav_light_on": True}, full=False)))
+    await hass.async_block_till_done()
+    assert hass.states.get(light).state == "on"
+    freezer.tick(61)
+    async_fire_time_changed(hass, dt_util.utcnow())
+    await hass.async_block_till_done()
+    assert hass.states.get(light).state == "unavailable"
+    assert client.retry_channel.call_args_list == [call("test-fridge"), call("test-oven")]
+
+    # Channel retries take over until each appliance rejoins the network.
+    for _ in range(7):
+        freezer.tick(3600)
+        async_fire_time_changed(hass, dt_util.utcnow())
+        for device_id in account.coordinators:
+            await updates.put((device_id, ApplianceOffline()))
+        await hass.async_block_till_done()
+    assert client.state.await_count == 2
+    assert sum("appliance is offline" in message for message in caplog.messages) == 2
+    client.state.side_effect = [
+        {"appliance_model": "SO3050PMSP", "cav_light_on": False},
+        {"appliance_model": "ANOTHER-MODEL", "ref_door_ajar": True},
+    ]
+    await updates.put(("test-oven", ChannelOpened()))
+    await hass.async_block_till_done()
+    assert hass.states.get(light).state == "off"
+    assert hass.states.get(door).state == "unavailable"
+    await updates.put(("test-fridge", ChannelOpened()))
+    await hass.async_block_till_done()
+    assert hass.states.get(door).state == "on"
+    assert all(item.live_updates_established for item in account.coordinators.values())
+    assert client.watched == connections
 
 
 async def test_verification_failure_without_push_marks_state_unavailable(hass, loaded):

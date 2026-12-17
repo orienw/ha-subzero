@@ -53,6 +53,13 @@ class ApiError(Exception):
         self.status = status
 
 
+class ApplianceOffline(ApiError):
+    """Sub-Zero could not reach this appliance."""
+
+    def __init__(self):
+        super().__init__("Sub-Zero reports that the appliance is offline (HTTP 404).", status=404)
+
+
 class RateLimited(ApiError):
     """Wait before making another request to the service."""
 
@@ -435,14 +442,19 @@ def _log_notification_frame(
 
 
 async def _decode_command_response(response: aiohttp.ClientResponse) -> dict | None:
-    """Decode a direct-method command reply, handling Sub-Zero's plain and HTTP 500 OK forms."""
+    """Recognize appliance replies, including offline errors and HTTP 500 acknowledgments."""
     body = (await response.text(errors="replace")).strip()
     if response.status < 300 and body in ("", "OK", '"OK"'):
         return {}
     try:
         result = _object(body, message=INVALID_RESPONSE)
+        if response.status == 404:
+            # Both the detail and the message inside it are JSON strings.
+            result = _object(_object(result.get("detail")).get("Message"))
     except ApiError:
         result = None
+    if response.status == 404 and result and result.get("errorCode") == 404103:
+        raise ApplianceOffline()
     if (
         response.status == 500
         and isinstance(result, dict)
@@ -489,17 +501,44 @@ class _SignalRWatch:
         self._websocket = websocket
         self._device_ids = device_ids
         self._pending = pending
-        self._channel_events: deque[tuple[str, ApiError | ChannelOpened]] = deque()
-        self._pending_channels = set(device_ids)
+        self._channel_events: deque[tuple[str, ApiError | ChannelOpened, int]] = deque()
+        self._channel_ready = asyncio.Event()
+        self._confirmations = dict.fromkeys(device_ids, 0)
+        # Next attempt (event loop time) and delay after that attempt fails.
+        self._pending_channels = dict.fromkeys(device_ids, (0.0, RECONNECT_DELAY))
+        self._schedule_changed = asyncio.Event()
+
+    def _report_channel(
+        self, device_id: str, event: ApiError | ChannelOpened, confirmed: int
+    ) -> None:
+        self._channel_events.append((device_id, event, confirmed))
+        self._channel_ready.set()
+
+    def retry_channel(self, device_id: str, *, retry_after: float = 0) -> None:
+        _, backoff = self._pending_channels.get(device_id, (0, RECONNECT_DELAY))
+        delay = max(backoff, retry_after) + random.uniform(0, 5)
+        self._pending_channels[device_id] = (
+            asyncio.get_running_loop().time() + delay,
+            min(backoff * 2, MAX_RECONNECT_DELAY),
+        )
+        self._schedule_changed.set()
+
+    def status_received(self, device_id: str) -> None:
+        """A status read can find an appliance back online before its next retry."""
+        self._confirmations[device_id] += 1
+        if device_id in self._pending_channels:
+            self._pending_channels[device_id] = (0.0, RECONNECT_DELAY)
+            self._schedule_changed.set()
 
     async def _open_channels(self) -> None:
-        backoff = RECONNECT_DELAY
-        while self._pending_channels:
-            retry_after = 0.0
+        loop = asyncio.get_running_loop()
+        while True:
             for index, device_id in enumerate(self._device_ids, 1):
-                if device_id not in self._pending_channels:
+                pending = self._pending_channels.get(device_id)
+                if pending is None or pending[0] > loop.time():
                     continue
                 _LOGGER.debug("Opening update channel for appliance %d", index)
+                confirmed = self._confirmations[device_id]
                 try:
                     await self._client.open_channel(device_id)
                 except InvalidAuth as error:
@@ -509,17 +548,22 @@ class _SignalRWatch:
                     self._client._channel_failed(device_id, error, reopen=False)
                     # A rate limit keeps the connection, so appliances whose
                     # channels opened keep updating while this one waits.
-                    if isinstance(error, RateLimited):
-                        retry_after = max(retry_after, error.retry_after)
                     if device_id in self._pending_channels:
-                        self._channel_events.append((device_id, error))
+                        wait = error.retry_after if isinstance(error, RateLimited) else 0
+                        self.retry_channel(device_id, retry_after=wait)
+                        self._report_channel(device_id, error, confirmed)
                 else:
                     _LOGGER.debug("Update channel accepted for appliance %d", index)
-                    self._channel_events.append((device_id, ChannelOpened()))
-                    self._pending_channels.discard(device_id)
-            if self._pending_channels:
-                await asyncio.sleep(max(backoff, retry_after) + random.uniform(0, 5))
-                backoff = min(backoff * 2, MAX_RECONNECT_DELAY)
+                    self._report_channel(device_id, ChannelOpened(), confirmed)
+                    self._pending_channels.pop(device_id, None)
+
+            self._schedule_changed.clear()
+            deadline = min((at for at, _ in self._pending_channels.values()), default=None)
+            try:
+                async with asyncio.timeout_at(deadline):
+                    await self._schedule_changed.wait()
+            except TimeoutError:
+                pass
 
     async def _reopen_channels(self) -> None:
         delay = CHANNEL_REOPEN_INTERVAL
@@ -539,6 +583,7 @@ class _SignalRWatch:
                 if device_id in self._pending_channels:
                     continue
                 _LOGGER.debug("Reopening update channel for appliance %d", index)
+                confirmed = self._confirmations[device_id]
                 try:
                     await self._client.open_channel(device_id)
                 except InvalidAuth as error:
@@ -551,6 +596,13 @@ class _SignalRWatch:
                     break
                 except ApiError as error:
                     self._client._channel_failed(device_id, error, reopen=True)
+                    if (
+                        isinstance(error, ApplianceOffline)
+                        and self._confirmations[device_id] == confirmed
+                        and device_id not in self._pending_channels
+                    ):
+                        self.retry_channel(device_id)
+                        self._report_channel(device_id, error, confirmed)
                     _LOGGER.debug(
                         "Could not reopen update channel for appliance %d: %s",
                         index,
@@ -592,8 +644,10 @@ class _SignalRWatch:
             self._client.notification_stats["ignored"] += 1
             return None
         device_id, update = parsed
+        if update.full:
+            self._confirmations[device_id] += 1
         if not update.properties.keys().isdisjoint(STATE_KEYS):
-            self._pending_channels.discard(device_id)
+            self._pending_channels.pop(device_id, None)
         return device_id, update
 
     def _drain_frames(self) -> Iterator[tuple[str, StateUpdate]]:
@@ -608,13 +662,20 @@ class _SignalRWatch:
         opening = asyncio.create_task(self._open_channels())
         reopening = asyncio.create_task(self._reopen_channels())
         receiving = asyncio.create_task(self._websocket.receive())
-        tasks = {opening, reopening, receiving}
+        channel = asyncio.create_task(self._channel_ready.wait())
+        tasks = {opening, reopening, receiving, channel}
         try:
             next_ping = time.monotonic() + PING_INTERVAL
             last_received = time.monotonic()
             while True:
+                # Drain every queued result before a frame can clear a pending retry.
                 while self._channel_events:
-                    yield self._channel_events.popleft()
+                    device_id, event, confirmed = self._channel_events.popleft()
+                    # A newer status read or snapshot supersedes an offline report.
+                    if not isinstance(event, ApplianceOffline) or (
+                        self._confirmations[device_id] == confirmed
+                    ):
+                        yield device_id, event
                 for item in self._drain_frames():
                     yield item
                 now = time.monotonic()
@@ -630,9 +691,13 @@ class _SignalRWatch:
                 )
                 if opening.done():
                     opening.result()
-                    tasks.discard(opening)
                 if reopening.done():
                     reopening.result()
+                if channel.done():
+                    tasks.remove(channel)
+                    self._channel_ready.clear()
+                    channel = asyncio.create_task(self._channel_ready.wait())
+                    tasks.add(channel)
                 if not receiving.done():
                     continue
                 message = receiving.result()
@@ -650,10 +715,9 @@ class _SignalRWatch:
                 if len(self._pending) > 262144:
                     raise ApiError("Sub-Zero sent an oversized notification.")
         finally:
-            opening.cancel()
-            reopening.cancel()
-            receiving.cancel()
-            await asyncio.gather(opening, reopening, receiving, return_exceptions=True)
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
 
 class SubZeroClient:
@@ -678,6 +742,7 @@ class SubZeroClient:
         # Sub-Zero's API and its SignalR service limit requests separately.
         self._retry_at: dict[URL, float] = {}
         self.push_connected = False
+        self._watch: _SignalRWatch | None = None
         self.notification_stats: dict[str, int | str | None] = {
             "received": 0,
             "ignored": 0,
@@ -769,7 +834,9 @@ class SubZeroClient:
                     await self._handle_rate_limit(response, origin, url)
                 if token_request and response.status in (400, 401, 403):
                     raise InvalidAuth("Sub-Zero requires a new sign-in.")
-                if appliance_command and (200 <= response.status < 300 or response.status == 500):
+                if appliance_command and (
+                    200 <= response.status < 300 or response.status in (404, 500)
+                ):
                     if (decoded := await _decode_command_response(response)) is not None:
                         return decoded
                 if response.status != 200:
@@ -887,6 +954,7 @@ class SubZeroClient:
         )
 
     async def state(self, device_id: str) -> dict:
+        watch = self._watch
         data = await self._command(device_id, "get")
         if _rejected(data):
             raise ApiError("The appliance rejected the status request.")
@@ -896,6 +964,8 @@ class SubZeroClient:
         model = data.get("appliance_model")
         if not isinstance(model, str) or not model:
             raise ApiError("The appliance did not return a status snapshot.")
+        if watch is not None and watch is self._watch:
+            watch.status_received(device_id)
         return data
 
     def _channel_failed(
@@ -904,6 +974,11 @@ class SubZeroClient:
         self.channel_errors.setdefault(device_id, deque(maxlen=10)).append(
             {**_failure(error), "reopen": reopen}
         )
+
+    def retry_channel(self, device_id: str) -> None:
+        """Reopen the appliance's channel when it comes back online."""
+        if self._watch is not None:
+            self._watch.retry_channel(device_id)
 
     async def open_channel(self, device_id: str) -> None:
         response = await self._command(device_id, "open_cloud_async")
@@ -1100,6 +1175,7 @@ class SubZeroClient:
             raise
         finally:
             self.push_connected = False
+            self._watch = None
 
     async def _connect(self) -> _Connection:
         """Open a notification connection and complete its SignalR handshake."""
@@ -1185,8 +1261,8 @@ class SubZeroClient:
                 connected_at = datetime.now(UTC).isoformat()
                 self.notification_stats["connected_at"] = connected_at
                 self.notification_stats["last_frame_received"] = connected_at
-                watch = _SignalRWatch(self, websocket, device_ids, pending)
-                async with aclosing(watch.run()) as events:
+                self._watch = _SignalRWatch(self, websocket, device_ids, pending)
+                async with aclosing(self._watch.run()) as events:
                     async for event in events:
                         yield event
         except (aiohttp.ClientError, TimeoutError) as error:
