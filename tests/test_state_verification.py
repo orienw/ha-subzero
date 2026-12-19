@@ -497,15 +497,15 @@ async def test_failed_read_with_concurrent_snapshot_fails_without_marking_unavai
         assert hass.states.get(SETPOINT).state == "39"
 
 
-async def test_snapshot_during_offline_check_keeps_the_channel(hass, freezer, fridge):
+async def test_snapshot_during_offline_check_cannot_hide_offline_reply(hass, freezer, fridge):
     coordinator, client = fridge
     freezer.tick(1)
     pushed = snapshot(client.state.return_value, ref_door_ajar=True)
     read_during(coordinator, client, pushed, error=ApplianceOffline())
     await coordinator.async_verify_state()
-    assert hass.states.get(DOOR).state == "on"
-    assert coordinator.live_updates_established
-    client.retry_channel.assert_not_called()
+    assert hass.states.get(DOOR).state == "unavailable"
+    assert not coordinator.live_updates_established
+    client.retry_channel.assert_called_once_with("test-fridge")
 
 
 async def test_read_started_before_appliance_went_offline_cannot_restore_it(hass, fridge):
@@ -518,6 +518,71 @@ async def test_read_started_before_appliance_went_offline_cannot_restore_it(hass
     await check
     assert hass.states.get(DOOR).state == "unavailable"
     assert not coordinator.live_updates_established
+
+
+@pytest.mark.parametrize("failure", ["open", "already_refused", "stream_lost"])
+async def test_offline_appliance_waits_for_reopen_but_still_delivers_alerts(
+    hass, dated, freezer, failure
+):
+    coordinator, client, fresh, older = dated
+    if failure == "already_refused":
+        coordinator.on_channel_error(ApiError("Channel unavailable", status=503))
+    client.state.side_effect = ApplianceOffline()
+    await coordinator.async_verify_state()
+    client.retry_channel.assert_called_once_with("test-fridge")
+    confirmed = coordinator.confirmed_at
+    client.state.reset_mock()
+    client.state.side_effect = None
+    freezer.tick(1)
+    events = []
+    coordinator.async_add_event_listener(events.append)
+    if failure == "stream_lost":
+        coordinator.async_transport_error(ApiError("Disconnected"))
+    # A rejected old snapshot, a delayed full update that passes the age check,
+    # and a partial after another failed open are all possible during an outage.
+    coordinator.apply_update(snapshot(older), recover=True)
+    coordinator.apply_update(snapshot(fresh, ref_door_ajar=False), recover=True)
+    coordinator.on_channel_error(ApiError("Unavailable", status=503))
+    coordinator.apply_update(partial(ref_door_ajar=False, notifs=[alert(1)]), recover=True)
+    await hass.async_block_till_done()
+    assert [event["code"] for event in events] == [101]
+    assert coordinator._followup_task is None
+    assert coordinator.confirmed_at is confirmed
+    assert not coordinator.receiving_live_updates
+    assert not coordinator.live_updates_established
+    assert hass.states.get(DOOR).state == "unavailable"
+    client.state.assert_not_awaited()
+
+    # A manual read makes the appliance available pending the reopen.
+    await coordinator.async_read_status()
+    coordinator.apply_update(partial(ref_door_ajar=False), recover=True)
+    assert hass.states.get(DOOR).state == "on"
+    assert not coordinator.live_updates_established
+    client.state.assert_awaited_once()
+
+    client.state.return_value = {**fresh, "ref_door_ajar": False}
+    coordinator.on_channel_opened()
+    await hass.async_block_till_done()
+    assert client.state.await_count == 2
+    assert coordinator.live_updates_established
+    assert hass.states.get(DOOR).state == "off"
+
+
+async def test_status_during_failed_renewal_does_not_cover_gap_before_reopen(hass, fridge):
+    coordinator, client = fridge
+    await coordinator.async_read_status()
+    reads = client.state.await_count
+    coordinator.on_channel_error(ApplianceOffline(status_received=True))
+    assert hass.states.get(DOOR).state == "off"
+    assert not coordinator.live_updates_established
+    assert not coordinator.receiving_live_updates
+    # The door opens after the read, while no channel is delivering changes.
+    client.state.return_value = {**client.state.return_value, "ref_door_ajar": True}
+    coordinator.on_channel_opened()
+    await hass.async_block_till_done()
+    assert coordinator.live_updates_established
+    assert client.state.await_count == reads + 1
+    assert hass.states.get(DOOR).state == "on"
 
 
 @pytest.mark.parametrize("after", ["nothing", "snapshot", "channel-error"])

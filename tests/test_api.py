@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import time
+from contextlib import AsyncExitStack
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
 from unittest.mock import AsyncMock, MagicMock
@@ -1545,35 +1546,90 @@ async def test_queued_channel_errors_precede_partial_updates_for_other_appliance
     stream = api._SignalRWatch(client, socket, ["test-fridge", "test-oven"], "").run()
     try:
         assert await anext(stream) == ("test-fridge", api.ChannelOpened())
-        # The update clears the oven's pending retry. Delivering the earlier
-        # error last would leave the oven unavailable without a retry.
+        # The listener needs to know the oven is offline before applying this update.
         assert await anext(stream) == ("test-oven", offline)
         assert await anext(stream) == ("test-oven", api.StateUpdate(properties, full=False))
     finally:
         await stream.aclose()
 
 
-async def test_successful_read_supersedes_queued_offline_report(
-    notification_stream, channel_reopen_waits
+@pytest.mark.parametrize("offline_reply", [False, True], ids=["accepted-reopen", "offline-renewal"])
+async def test_channel_result_reaches_listener_before_simultaneous_disconnect(
+    tokens, channel_reopen_waits, offline_reply
+):
+    client = api.SubZeroClient(MagicMock(), "test-key", tokens)
+    client.open_channel = AsyncMock()
+    frames = asyncio.Queue()
+    socket = MagicMock(receive=frames.get, send_str=AsyncMock())
+    client._connect = AsyncMock(return_value=(AsyncExitStack(), socket, ""))
+    stream = client.watch(["test-fridge"])
+    offline = api.ApplianceOffline()
+
+    async def close_with_reply(device_id):
+        # The socket close and the result of the open reach the watch in the same turn.
+        frames.put_nowait(aiohttp.WSMessage(aiohttp.WSMsgType.CLOSED, None, ""))
+        if offline_reply:
+            raise offline
+
+    try:
+        async with asyncio.timeout(2):
+            assert await anext(stream) == ("test-fridge", api.ChannelOpened())
+            client.open_channel.side_effect = close_with_reply
+            if offline_reply:
+                _, renew = await channel_reopen_waits.get()
+                renew.set_result(None)
+            else:
+                # A delayed update prompts a retry after the fridge went offline.
+                client.retry_channel("test-fridge")
+                frame = json.dumps(notification({"ref_set_temp": 38})) + api.SEPARATOR
+                frames.put_nowait(aiohttp.WSMessage(aiohttp.WSMsgType.TEXT, frame, ""))
+                assert isinstance((await anext(stream))[1], api.StateUpdate)
+
+            expected = offline if offline_reply else api.ChannelOpened()
+            assert await anext(stream) == ("test-fridge", expected)
+            with pytest.raises(api.ApiError, match="disconnected"):
+                await anext(stream)
+    finally:
+        await stream.aclose()
+
+
+@pytest.mark.parametrize("before_reply", [False, True])
+async def test_successful_read_during_renewal_keeps_readings_but_still_reopens(
+    notification_stream, channel_reopen_waits, before_reply
 ):
     client, _, _, _ = notification_stream
     stream = client.watch(["test-fridge"])
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def reopen(device_id):
+        started.set()
+        await release.wait()
+        client.open_channel.side_effect = None
+        raise api.ApplianceOffline()
+
     try:
         async with asyncio.timeout(2):
             assert await anext(stream) == ("test-fridge", api.ChannelOpened())
             _, resume = await channel_reopen_waits.get()
-            client.open_channel.side_effect = [api.ApplianceOffline(), None]
+            client.open_channel.side_effect = reopen
             resume.set_result(None)
-            # The renewal failed but the listener hasn't consumed its error yet.
-            await channel_reopen_waits.get()
+            await started.wait()
+            if not before_reply:
+                # The listener hasn't consumed the renewal error yet.
+                release.set()
+                await channel_reopen_waits.get()
             client._request.return_value = {"appliance_model": "MODEL"}
             await client.state("test-fridge")
+            release.set()
+            device_id, error = await anext(stream)
+            assert device_id == "test-fridge"
+            assert isinstance(error, api.ApplianceOffline) and error.status_received
             assert await anext(stream) == ("test-fridge", api.ChannelOpened())
     finally:
         await stream.aclose()
 
 
-async def test_snapshot_during_reopen_supersedes_offline_error(
+async def test_snapshot_during_reopen_cannot_hide_offline_error(
     notification_stream, channel_reopen_waits
 ):
     client, _, _, sockets = notification_stream
@@ -1595,9 +1651,59 @@ async def test_snapshot_during_reopen_supersedes_offline_error(
             assert await anext(stream) == ("test-fridge", api.StateUpdate(snapshot, full=True))
             release.set()
             await channel_reopen_waits.get()
+            device_id, error = await anext(stream)
+            assert device_id == "test-fridge"
+            assert isinstance(error, api.ApplianceOffline) and not error.status_received
+            client.open_channel.side_effect = None
             update = {"ref_door_ajar": False}
             await sockets[0].send_str(json.dumps(notification(update)) + api.SEPARATOR)
             assert await anext(stream) == ("test-fridge", api.StateUpdate(update, full=False))
+            assert await anext(stream) == ("test-fridge", api.ChannelOpened())
+    finally:
+        await stream.aclose()
+
+
+@pytest.mark.parametrize(
+    ("failure", "wait"),
+    [
+        (api.ApplianceOffline(), 30),
+        (api.ApiError("Unavailable", status=503), 30),
+        (api.RateLimited(180), 180),
+    ],
+)
+async def test_pushes_prompt_one_offline_retry_and_respect_backoff(
+    notification_stream, failure, wait
+):
+    client, _, _, sockets = notification_stream
+    stream = client.watch(["test-fridge"])
+    frame = json.dumps(notification({"ref_door_ajar": True})) + api.SEPARATOR
+    loop = asyncio.get_running_loop()
+    try:
+        async with asyncio.timeout(2):
+            assert await anext(stream) == ("test-fridge", api.ChannelOpened())
+            client.retry_channel("test-fridge")
+            client.open_channel.side_effect = [failure, None]
+            before = loop.time()
+            await sockets[0].send_str(frame)
+            assert isinstance((await anext(stream))[1], api.StateUpdate)
+            assert await anext(stream) == ("test-fridge", failure)
+            after = loop.time()
+
+            # The next messages can shorten the longer backoff, but cannot cancel it
+            # or cause a retry per message.
+            await sockets[0].send_str(frame * 5)
+            for _ in range(5):
+                assert isinstance((await anext(stream))[1], api.StateUpdate)
+            assert client.open_channel.await_count == 2
+            pending = client._watch._pending_channels["test-fridge"]
+            assert before + wait <= pending.at <= after + wait
+
+            client._request.return_value = {"appliance_model": "MODEL"}
+            await client.state("test-fridge")
+            if isinstance(failure, api.RateLimited):
+                assert pending.at >= before + wait
+            else:
+                assert await anext(stream) == ("test-fridge", api.ChannelOpened())
     finally:
         await stream.aclose()
 

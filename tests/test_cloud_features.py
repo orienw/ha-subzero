@@ -359,7 +359,7 @@ async def test_offline_control_stops_after_one_request(appliances, command):
     client.retry_channel.assert_called_once_with(device)
 
 
-async def test_offline_control_error_keeps_a_concurrent_snapshot(appliances):
+async def test_offline_control_error_wins_over_a_concurrent_snapshot(appliances):
     coordinator = appliances.entry.runtime_data.coordinators["fridge"]
 
     async def write(device_id, key, value):
@@ -370,8 +370,8 @@ async def test_offline_control_error_keeps_a_concurrent_snapshot(appliances):
     with pytest.raises(HomeAssistantError, match="offline"):
         await coordinator.async_set_properties({"ref_set_temp": 39})
     appliances.client.set_property.assert_awaited_once()
-    appliances.client.retry_channel.assert_not_called()
-    assert coordinator.last_update_success
+    appliances.client.retry_channel.assert_called_once_with("fridge")
+    assert not coordinator.last_update_success
 
 
 async def test_queued_air_filter_reset_rechecks_capability(appliances):

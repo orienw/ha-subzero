@@ -11,7 +11,7 @@ What the coordinator guarantees, and what it does not:
   refused, or a status read completes before the channel has opened. They are
   established again only once the channel is open and a status read that started
   after it opened succeeds. A full update keeps the appliance available meanwhile,
-  but does not establish them.
+  except after an explicit offline report, when even a full update can be delayed.
 - While live updates are not established, a control reads status first. While they
   are, a control acts on cached state.
 - The checks before a write explain a refusal early. They are not a lock: the
@@ -127,6 +127,8 @@ class PushLink:
         self.channel_open = False
         # The channel was refused on a working stream.
         self.channel_refused = False
+        # Only an accepted open clears this, even if intervening retries fail differently.
+        self.awaiting_reopen = False
         self._grace_task: asyncio.Task | None = None
 
     @property
@@ -158,9 +160,10 @@ class PushLink:
 
     def channel_failed(self, error: ApiError) -> None:
         """Record that the appliance's update channel was refused."""
-        if self.channel_open and isinstance(error, ApplianceOffline):
+        if isinstance(error, ApplianceOffline) and not self.awaiting_reopen:
             # A read started before the appliance went offline may be stale.
             self.epoch += 1
+            self.awaiting_reopen = True
         self.error = error
         self.channel_open = False
         self.channel_refused = True
@@ -168,6 +171,7 @@ class PushLink:
 
     def channel_opened(self) -> bool:
         """Record that the appliance's channel is open, and return whether it was not."""
+        self.awaiting_reopen = False
         self.channel_refused = False
         if self.channel_open:
             return False
@@ -355,17 +359,23 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
             return
         self._push.channel_failed(error)
         self.cancel_recovery()
+        if isinstance(error, ApplianceOffline):
+            self.cancel_followup()
+            if error.status_received and self.last_update_success and self.confirmed_at is not None:
+                # A read during renewal confirmed the readings, but the channel was lost.
+                self._push.extend_grace()
+                self.start_settings = {}
+                self.async_update_listeners()
+                return
         self.async_set_update_error(error)
 
     @callback
     def _appliance_offline(self, error: ApplianceOffline) -> None:
         # A power cycle can lose the appliance's channel while the account
         # stream stays connected. Reopen it before recovery.
-        if self.receiving_live_updates:
+        if not self._push.awaiting_reopen:
             self.client.retry_channel(self.device_id)
-            self.on_channel_error(error)
-        else:
-            self.async_set_update_error(error)
+        self.on_channel_error(error)
 
     @callback
     def on_account_error(self, error: Exception) -> None:
@@ -456,7 +466,7 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
     @callback
     def async_schedule_followup(self, *, alert: bool = False) -> None:
         """Check a new alert without extending an existing window."""
-        if self.entry.pref_disable_polling:
+        if self.entry.pref_disable_polling or self._push.awaiting_reopen:
             return
         if (
             self._followup_task is not None
@@ -593,11 +603,10 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
     async def _async_send_command(self, command: Awaitable[object]) -> None:
         """Stop retries on an explicit offline response from a control."""
         epoch = self._push.epoch
-        confirmed_before = self.confirmed_at
         try:
             await command
         except ApplianceOffline as error:
-            if self._push.epoch == epoch and self.confirmed_at is confirmed_before:
+            if self._push.epoch == epoch:
                 self._appliance_offline(error)
             raise HomeAssistantError(str(error)) from error
 
@@ -948,6 +957,10 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
             if not isinstance(error, UpdateFailed | ConfigEntryAuthFailed):
                 _LOGGER.exception("Unexpected error fetching %s data", self.name)
             result = StateRead(request, None, error)
+            if isinstance(error.__cause__, ApplianceOffline):
+                if pending.epoch == self._push.epoch:
+                    self._appliance_offline(error.__cause__)
+                return result
             deferred = isinstance(error, UpdateFailed) and error.retry_after is not None
             snapshot_arrived = (
                 isinstance(error, UpdateFailed)
@@ -955,10 +968,6 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
                 and self.confirmed_at is not confirmed_before
             )
             if deferred or snapshot_arrived:
-                return result
-            if isinstance(error.__cause__, ApplianceOffline):
-                if pending.epoch == self._push.epoch:
-                    self._appliance_offline(error.__cause__)
                 return result
             if (
                 not report_error
@@ -1080,6 +1089,11 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
     def apply_update(self, update: StateUpdate, *, recover: bool = False) -> bool:
         self.push_stats["snapshots" if update.full else "updates"] += 1
         self.push_stats["last_received"] = dt_util.utcnow().isoformat()
+        if self._push.awaiting_reopen:
+            # Messages from before the outage can still carry alerts. Their readings
+            # cannot restore availability or overwrite a successful manual read.
+            self._process_events(update.properties, history=update.full)
+            return False
         if update.full and snapshot_is_older(update.properties, self.data, self.clock_zone):
             _LOGGER.debug("Ignoring an older snapshot from %s", self.device["name"])
             # It is not state, but it did arrive on the appliance's channel.

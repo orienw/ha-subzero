@@ -1,11 +1,14 @@
 """Load real HA platforms and exercise entity discovery and push lifecycle."""
 
 import asyncio
+import json
 import logging
+from contextlib import AsyncExitStack
 from datetime import timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, call, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
+import aiohttp
 import pytest
 from aiohttp import web
 from homeassistant.components.sensor import DATA_COMPONENT as SENSOR_COMPONENT
@@ -41,6 +44,7 @@ from tests.common import (
     async_capture_events,
     async_fire_time_changed,
 )
+from tests.test_api import notification
 
 pytestmark = pytest.mark.usefixtures("enable_custom_integrations")
 
@@ -286,6 +290,66 @@ async def test_offline_appliances_recover_individually_on_a_working_stream(
     assert hass.states.get(door).state == "on"
     assert all(item.live_updates_established for item in account.coordinators.values())
     assert client.watched == connections
+
+
+async def test_delayed_push_reopens_before_reading_and_restores_door_updates(hass, loaded):
+    entry, previous, _, _, factory = loaded
+    client = SubZeroClient(async_get_clientsession(hass), "test-key", entry.data["tokens"])
+    client.appliances = previous.appliances
+    client.appliance_faults = previous.appliance_faults
+    frames = asyncio.Queue()
+    socket = MagicMock(receive=frames.get, send_str=AsyncMock())
+    client._connect = AsyncMock(return_value=(AsyncExitStack(), socket, ""))
+    factory.return_value = client
+    door = "binary_sensor.kitchen_refrigerator_door"
+    state = dict(previous.state.return_value)
+    opening, accept = asyncio.Event(), asyncio.Event()
+    updates = asyncio.Queue()
+
+    async def recover(device_id, method):
+        if method == "open_cloud_async":
+            opening.set()
+            await accept.wait()
+            return {}
+        assert method == "get"
+        return state.copy()
+
+    def deliver(properties, *, full=False):
+        frame = json.dumps(notification(properties, full=full)) + SEPARATOR
+        frames.put_nowait(aiohttp.WSMessage(aiohttp.WSMsgType.TEXT, frame, ""))
+
+    client._command = AsyncMock(return_value=state)
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    coordinator = entry.runtime_data.coordinators["test-fridge"]
+    assert coordinator.receiving_live_updates and coordinator.live_updates_established
+    assert hass.states.get(door).state == "off"
+    client._command.side_effect = ApplianceOffline()
+    await coordinator.async_verify_state()
+    assert hass.states.get(door).state == "unavailable"
+    client._command.reset_mock()
+    client._command.side_effect = recover
+
+    def updated():
+        if coordinator.live_updates_established:
+            updates.put_nowait(hass.states.get(door).state)
+
+    entry.async_on_unload(coordinator.async_add_listener(updated))
+    async with asyncio.timeout(3):
+        # This delayed snapshot would pass the normal clock and uptime check.
+        deliver({**state, "ref_door_ajar": True}, full=True)
+        await opening.wait()
+        client._command.assert_awaited_once_with("test-fridge", "open_cloud_async")
+        assert hass.states.get(door).state == "unavailable"
+        assert not coordinator.live_updates_established
+        accept.set()
+        assert await updates.get() == "off"
+        deliver({"ref_door_ajar": True})
+        assert await updates.get() == "on"
+        assert client._command.await_args_list == [
+            call("test-fridge", "open_cloud_async"),
+            call("test-fridge", "get"),
+        ]
 
 
 async def test_verification_failure_without_push_marks_state_unavailable(hass, loaded):
