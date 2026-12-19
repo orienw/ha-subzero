@@ -27,7 +27,7 @@ Entities are created automatically from what each appliance reports, and new ent
 | [Wine storage](docs/reference.md#refrigerators-and-wine-storage) | Per-zone temperature setpoints, climate entities, display temperatures, door sensors, temperature alerts, and operating modes |
 | [Dedicated ice makers](docs/reference.md#dedicated-ice-makers) | Ice maker on/off, status sensor, delay schedules, door status and door-open delay, water filter status, cleaning progress, Sabbath mode, failsafe, and winterization flags |
 | [Wolf ovens](docs/reference.md#ovens) | A climate entity for each cavity, temperature setpoints and readings, cooking modes, remote start, interior lights, meat probes, preheat status, cooking and kitchen timers, broil level, and Gourmet program status |
-| [Wolf induction ranges](docs/reference.md#induction-ranges) | Oven features plus read-only cooktop and lock status, pan detection, and per-zone on/off, heat, bridge, and power level sensors |
+| [Wolf induction ranges](docs/reference.md#induction-ranges) | Oven features. Some models also provide read-only sensors for cooktop and lock status, pan detection, and per-zone on/off, heat, bridge, and power level |
 | [Cove dishwashers](docs/reference.md#dishwashers) | Cycle and mode selection, remote start and cancel, delayed start, wash options, cycle status and end time, door status, rinse aid, and softener salt |
 
 Every appliance also includes an **Active faults** diagnostic sensor (refreshed every 30 minutes, and shortly after fault alerts or **Service required** changes, while Home Assistant polling is enabled) and an **Appliance event** entity for alerts, plus a **Wi-Fi signal** sensor when the appliance reports signal strength.

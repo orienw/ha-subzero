@@ -137,7 +137,9 @@ Cooking timers and up to two kitchen timers expose active, under-one-minute, com
 
 ## Induction ranges
 
-Connected Wolf induction ranges can report **Cooktop**, **Cooktop lock** (On when locked), and **Cooktop pan detected** alongside the [oven entities](#ovens). The cooktop sensors are read-only.
+Cooktop sensors appear to be limited to Wolf induction ranges with a shared touchscreen for the cooktop and oven (IR30450 and IR36550). Newer models with physical cooktop knobs (IR30451, IR36551, and IR48751) may report only [oven features](#ovens).
+
+Home Assistant automatically adds read-only cooktop sensors as your range reports each reading. These include **Cooktop**, **Cooktop lock** (On when locked), and **Cooktop pan detected**.
 
 Each reported zone (1 through 7) can show whether it is on, detects a pan or heat, or is bridged to another zone. **Cooktop zone 1 power level**, for example, shows the range's raw level without units. Use **Cooktop zone 1** to check whether that zone is on. Its heat indicator and power level can differ from its on/off state.
 
