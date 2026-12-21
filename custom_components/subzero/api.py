@@ -89,6 +89,7 @@ class Appliance:
 class StateUpdate:
     properties: dict
     full: bool
+    order: tuple[datetime, int] | None = None
 
 
 @dataclass(frozen=True)
@@ -355,7 +356,7 @@ def parse_notification(
     timestamp_type = type(timestamp).__name__
     if isinstance(timestamp, str):
         try:
-            timestamp = datetime.fromisoformat(timestamp).isoformat()
+            timestamp = datetime.fromisoformat(timestamp)
         except ValueError:
             timestamp = None
     elif type(timestamp) not in (int, float) or (
@@ -369,7 +370,7 @@ def parse_notification(
         device_ids.index(device_id) + 1,
         message_type if isinstance(message_type, int) else "unknown",
         sorted(properties),
-        timestamp,
+        timestamp.isoformat() if isinstance(timestamp, datetime) else timestamp,
         timestamp_type,
         sequence if type(sequence) is int else None,
         type(sequence).__name__,
@@ -399,7 +400,17 @@ def parse_notification(
         return device_id, None
     model = properties.get("appliance_model")
     full = wrapper != "props" and isinstance(model, str) and bool(model)
-    return device_id, StateUpdate(properties, full=full)
+    # Only compare unambiguous instants. Numeric timestamps have no known unit.
+    order = None
+    if (
+        not full
+        and isinstance(timestamp, datetime)
+        and timestamp.tzinfo is not None
+        and 1 < timestamp.year < 9999
+        and type(sequence) is int
+    ):
+        order = timestamp, sequence
+    return device_id, StateUpdate(properties, full=full, order=order)
 
 
 type _Connection = tuple[AsyncExitStack, aiohttp.ClientWebSocketResponse, str]

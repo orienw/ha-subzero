@@ -202,19 +202,39 @@ def test_notification_logs_show_structure_without_private_payload_values(caplog)
 
 
 @pytest.mark.parametrize("timestamp", ["2026-10-22T10:54:17.000-07:00", 1792691657, 1792691657.312])
-def test_notification_logs_keep_source_order_metadata(caplog, timestamp):
+def test_notification_source_order_metadata(caplog, timestamp):
     caplog.set_level(logging.DEBUG, logger="custom_components.subzero.api")
     properties = {"ref_door_ajar": False}
     event = notification({}, pload={"props": properties, "timestamp": timestamp, "seq": 42})
+    order = (datetime.fromisoformat(timestamp), 42) if isinstance(timestamp, str) else None
     assert api.parse_notification(event, "owner", ["test-fridge"]) == (
         "test-fridge",
-        api.StateUpdate(properties, full=False),
+        api.StateUpdate(properties, full=False, order=order),
     )
     logged_timestamp = (
         datetime.fromisoformat(timestamp).isoformat() if isinstance(timestamp, str) else timestamp
     )
     assert f"timestamp={logged_timestamp} ({type(timestamp).__name__})" in caplog.text
     assert "seq=42 (int), arguments=1" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("timestamp", "sequence"),
+    [
+        ("2026-10-22T10:54:17", 42),
+        ("0001-01-01T00:00:00+00:00", 42),
+        ("2026-10-22T10:54:17Z", False),
+        ("2026-10-22T10:54:17Z", None),
+        ("invalid", 42),
+    ],
+)
+def test_partial_without_reliable_order_still_delivers_state(timestamp, sequence):
+    properties = {"ref_door_ajar": False}
+    event = notification({}, pload={"props": properties, "timestamp": timestamp, "seq": sequence})
+    assert api.parse_notification(event, "owner", ["test-fridge"]) == (
+        "test-fridge",
+        api.StateUpdate(properties, full=False),
+    )
 
 
 @pytest.mark.parametrize(

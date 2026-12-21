@@ -63,6 +63,41 @@ def discard_excluded(data: dict, known: dict) -> dict:
     return {key: value for key, value in data.items() if key not in excluded}
 
 
+class PartialUpdateOrder:
+    """Track partial updates independently for each property of one appliance."""
+
+    def __init__(self) -> None:
+        self._latest: dict[str, tuple[datetime, int]] = {}
+        self._model: str | None = None
+        self._uptime: int | None = None
+
+    def observe_full(self, properties: dict) -> None:
+        """Keep ordering across reads and snapshots unless the appliance restarted or changed."""
+        model = properties["appliance_model"]
+        uptime = properties.get("uptime")
+        seconds = uptime_seconds(uptime) if isinstance(uptime, str) else None
+        # A slightly late snapshot can look a full minute older when uptime is truncated.
+        if (self._model is not None and model != self._model) or (
+            seconds is not None and self._uptime is not None and seconds < self._uptime - 60
+        ):
+            self._latest.clear()
+            self._uptime = None
+        self._model = model
+        if seconds is not None:
+            self._uptime = seconds
+
+    def accept(self, key: str, order: tuple[datetime, int]) -> bool:
+        """Record even unchanged readings. A clock correction or counter reset alone is fine."""
+        if key == "notifs":
+            return True
+        observed, sequence = order
+        previous, previous_sequence = self._latest.get(key, order)
+        if observed < previous and sequence < previous_sequence:
+            return False
+        self._latest[key] = order
+        return True
+
+
 class PendingRead:
     """Collect the updates pushed during a status read."""
 

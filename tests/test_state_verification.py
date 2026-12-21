@@ -17,9 +17,16 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 
-from custom_components.subzero.api import ApiError, ApplianceOffline, RateLimited, StateUpdate
+from custom_components.subzero.api import (
+    ApiError,
+    ApplianceOffline,
+    RateLimited,
+    StateUpdate,
+    parse_notification,
+)
 from custom_components.subzero.coordinator import SubZeroCoordinator
 from tests.common import async_fire_time_changed
+from tests.test_api import notification
 
 pytestmark = pytest.mark.usefixtures("enable_custom_integrations")
 
@@ -32,6 +39,15 @@ INCOMPLETE = {"appliance_model": MODEL, "ref_set_temp": 38}
 
 def partial(**properties) -> StateUpdate:
     return StateUpdate(properties, full=False)
+
+
+def timed_partial(second, sequence, **properties) -> StateUpdate:
+    payload = {
+        "timestamp": f"2026-01-01T12:00:{second:02}-08:00",
+        "seq": sequence,
+        "props": properties,
+    }
+    return parse_notification(notification({}, pload=payload), "owner", ["test-fridge"])[1]
 
 
 def snapshot(properties: dict | None = None, **more) -> StateUpdate:
@@ -238,6 +254,110 @@ async def test_full_push_without_usable_age_metadata_is_accepted(dated, field, v
     coordinator.apply_update(snapshot(older))
     assert coordinator.data["ref_door_ajar"] is False
     assert coordinator.last_update_success
+
+
+# Partial updates arriving out of order
+
+
+async def test_delayed_door_updates_cannot_reverse_a_newer_reading(hass, fridge):
+    coordinator, client = fridge
+    client.state.reset_mock()
+    # A close arrives before the open. It counts even though the door already reads closed.
+    coordinator.apply_update(timed_partial(2, 2, ref_door_ajar=False))
+    coordinator.apply_update(timed_partial(1, 1, ref_door_ajar=True))
+    assert hass.states.get(DOOR).state == "off"
+
+    # A second burst arrives in two batches. Ignoring a value must not move the mark back.
+    for seq, opened in [(4, False), (7, True), (3, True), (5, True), (6, False)]:
+        coordinator.apply_update(timed_partial(seq, seq, ref_door_ajar=opened))
+    assert hass.states.get(DOOR).state == "on"
+    client.state.assert_not_awaited()
+
+
+@pytest.mark.parametrize("second, sequence", [(1, 3), (3, 1), (2, 1), (1, 2), (2, 2)])
+async def test_partial_needs_both_time_and_sequence_to_regress(fridge, second, sequence):
+    coordinator, _ = fridge
+    coordinator.apply_update(timed_partial(2, 2, ref_door_ajar=True))
+    coordinator.apply_update(timed_partial(second, sequence, ref_door_ajar=False))
+    assert coordinator.data["ref_door_ajar"] is False
+
+
+async def test_late_partial_keeps_other_properties_and_alerts_during_a_read(hass, fridge):
+    coordinator, client = fridge
+    events = []
+    coordinator.async_add_event_listener(events.append)
+    coordinator.apply_update(timed_partial(3, 3, ref_door_ajar=True, notifs=[]))
+    read_during(
+        coordinator,
+        client,
+        timed_partial(2, 2, ref_door_ajar=False, ref_set_temp=39, notifs=[alert(1)]),
+        reply={**client.state.return_value, "ref_door_ajar": True},
+    )
+    await coordinator.async_read_status()
+    assert hass.states.get(DOOR).state == "on"
+    assert hass.states.get(SETPOINT).state == "39"
+    assert [event["code"] for event in events] == [101]
+
+
+async def test_partial_order_survives_snapshot_and_read_omitting_the_property(hass, fridge):
+    coordinator, client = fridge
+    coordinator.apply_update(timed_partial(3, 3, ref_door_ajar=True))
+    coordinator.apply_update(snapshot(client.state.return_value))
+    coordinator.apply_update(timed_partial(1, 1, ref_door_ajar=True))
+    assert hass.states.get(DOOR).state == "off"
+    client.state.return_value = INCOMPLETE
+    await coordinator.async_read_status()
+    coordinator.apply_update(timed_partial(2, 2, ref_door_ajar=True))
+    assert hass.states.get(DOOR).state == "unavailable"
+    coordinator.apply_update(timed_partial(4, 4, ref_door_ajar=True))
+    assert hass.states.get(DOOR).state == "on"
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [("13:00:00", "12:59:50"), ("1000:20:", "1000:19:")],
+)
+async def test_late_snapshot_preserves_partial_order(fridge, before, after):
+    coordinator, client = fridge
+    client.state.return_value.update(time="2026-01-01T12:00:05-08:00", uptime=before)
+    await coordinator.async_read_status()
+    coordinator.apply_update(timed_partial(7, 7, ref_door_ajar=False))
+
+    # A snapshot taken just before the read can report a whole minute less uptime.
+    late = snapshot(client.state.return_value, time="2026-01-01T11:59:55-08:00", uptime=after)
+    assert coordinator.apply_update(late)
+    coordinator.apply_update(timed_partial(6, 6, ref_door_ajar=True))
+    assert coordinator.data["ref_door_ajar"] is False
+
+
+@pytest.mark.parametrize("via_read", [True, False])
+@pytest.mark.parametrize(
+    "change",
+    [{"uptime": "12:58:59"}, {"uptime": "0:01:00"}, {"appliance_model": "REPLACED-MODEL"}],
+    ids=["61-second-drop", "reboot", "model-change"],
+)
+async def test_reboot_or_model_change_resets_partial_order(dated, via_read, change):
+    coordinator, client, fresh, _ = dated
+    coordinator.apply_update(timed_partial(2, 2, ref_door_ajar=True))
+    updated = {**fresh, **change}
+    if via_read:
+        client.state.return_value = updated
+        await coordinator.async_read_status()
+    else:
+        coordinator.apply_update(snapshot(updated))
+    coordinator.apply_update(timed_partial(1, 1, ref_door_ajar=False))
+    assert coordinator.data["ref_door_ajar"] is False
+
+
+async def test_older_partial_still_shows_the_channel_is_open(fridge):
+    coordinator, client = fridge
+    coordinator.apply_update(timed_partial(2, 2, ref_door_ajar=True))
+    coordinator.on_channel_error(ApiError("Channel refused"))
+    reads = client.state.await_count
+    coordinator.apply_update(timed_partial(1, 1, ref_door_ajar=False), recover=True)
+    await asyncio.sleep(0)
+    assert client.state.await_count == reads + 1
+    assert coordinator.live_updates_established
 
 
 # Pushes during a read

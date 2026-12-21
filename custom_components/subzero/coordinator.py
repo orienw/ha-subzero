@@ -2,10 +2,11 @@
 
 What the coordinator guarantees, and what it does not:
 
-- State is the latest observation. A status read replaces it, and live updates are
-  laid over it as they arrive. Nothing orders a read against an update that arrives
-  while the read is in flight, so the update stands. A reply that spans the stream
-  ending, the channel opening, or an explicit offline report is not published.
+- A status read replaces state. A partial update skips properties for which both
+  the timestamp and sequence number went backwards. We do not compare the age of
+  partial updates with snapshots or reads. Live changes accepted during a read
+  take precedence over its reply. A reply that spans the stream ending, the channel
+  opening, or an explicit offline report is not published.
 - Live updates are either established for an appliance or they are not. They stop
   being established when the stream is lost, the appliance's update channel is
   refused, or a status read completes before the channel has opened. They are
@@ -81,6 +82,7 @@ from .controls import (
 )
 from .state import (
     EventTracker,
+    PartialUpdateOrder,
     PendingRead,
     StateRead,
     discard_excluded,
@@ -261,6 +263,7 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
         self._recovery_task: asyncio.Task | None = None
         self._canceling_recoveries: set[asyncio.Task] = set()
         self._active_read: PendingRead | None = None
+        self._partial_order = PartialUpdateOrder()
         # Sign-in failed and no update has succeeded since. Kept apart from
         # last_exception, which a later transport error replaces.
         self._sign_in_failed = False
@@ -287,6 +290,7 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
         model = properties.get("appliance_model")
         if not isinstance(model, str) or not model:
             return False
+        self._partial_order.observe_full(properties)
         self.confirmed_at = dt_util.utcnow()
         return True
 
@@ -1100,9 +1104,17 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
             self.on_channel_opened(recover=recover)
             return False
         self.unrecognized_keys.update(update.properties.keys() - STATE_KEYS)
-        if zone := clock_zone(update.properties.get("time")):
-            self.clock_zone = zone
         properties = {key: value for key, value in update.properties.items() if key in STATE_KEYS}
+        if not update.full and update.order is not None and properties:
+            for key in tuple(properties):
+                if not self._partial_order.accept(key, update.order):
+                    _LOGGER.debug("Ignoring an older update for %s on %s", key, self.device["name"])
+                    del properties[key]
+            if not properties:
+                self.on_channel_opened(recover=recover)
+                return False
+        if zone := clock_zone(properties.get("time")):
+            self.clock_zone = zone
         confirmed_snapshot = update.full and self._confirm_state(properties)
         # Like a read, a snapshot after an interruption replaces cached state, so
         # values only pushed as partial updates do not outlive it.

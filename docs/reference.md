@@ -274,7 +274,9 @@ Home Assistant raises a repair warning when Firebase appliance alerts fail three
 
 - `confirmed_at`: ISO timestamp when the state was confirmed.
 
-Concurrent callers share reads, and canceling one caller does not interrupt a read needed by others. If a live update arrives while the read is in flight, the live update stands over the reply and the read still succeeds. If the live connection changes while the read is in flight, the reply's state is discarded so an older reply cannot overwrite newer state, though any alert history in the reply is still processed. The action fails (stopping an automation unless `continue_on_error` is enabled) if the read fails, the live connection changes during the read, or the reply carries no usable state. A status reply that omits an optional key does not fail the action.
+Concurrent callers share reads, and canceling one caller does not interrupt a read needed by others. If a live update arrives during a read, its values take precedence over the reply unless Home Assistant [skips them as out of order](#live-updates-periodic-checks-and-availability). The read can succeed even when a delayed update supplies an older value.
+
+If the live connection changes while the read is in flight, the reply's state is discarded so an older reply cannot overwrite newer state, though any alert history in the reply is still processed. The action fails (stopping an automation unless `continue_on_error` is enabled) if the read fails, the live connection changes during the read, or the reply carries no usable state. A status reply that omits an optional key does not fail the action.
 
 `homeassistant.update_entity` also waits for a read; use `subzero.read_status` when failed confirmation must stop an automation.
 
@@ -294,6 +296,10 @@ Concurrent callers share reads, and canceling one caller does not interrupt a re
 ### Live updates, periodic checks, and availability
 
 Selected appliances on one account share a single live connection. If an appliance cannot be read during setup, it is logged as a warning and stays unavailable until state arrives while your other appliances load normally. Setup retries if none of your selected appliances report usable state, or if the appliance list request is rate-limited.
+
+Partial updates can arrive out of order. Home Assistant skips a reading if it has both an earlier timestamp and a lower sequence number than the last partial update for that property. Other readings and alerts in the same update are still processed.
+
+This check only compares partial updates with each other. A delayed partial update can overwrite a newer reading from a full snapshot or status read. A delayed full snapshot can also overwrite a newer partial update.
 
 Changing **State check interval** or **Firebase appliance alerts** in **Configure** applies immediately without reloading entities. Adding or removing appliances, or saving an updated appliance temperature unit, reloads the integration.
 
