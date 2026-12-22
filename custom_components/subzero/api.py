@@ -508,6 +508,8 @@ class _PendingChannel:
     backoff: float
     limited_until: float = 0
     push_after: float = 0
+    # Updates already arrive, from an earlier connection's open or one whose reply was lost.
+    delivering: bool = False
 
 
 class _SignalRWatch:
@@ -553,6 +555,9 @@ class _SignalRWatch:
             backoff=min(backoff * 2, MAX_RECONNECT_DELAY),
             limited_until=now + retry_after,
             push_after=now + RECONNECT_DELAY if retrying_offline else now,
+            delivering=pending is not None
+            and pending.delivering
+            and not isinstance(failure, ApplianceOffline),
         )
         self._schedule_changed.set()
 
@@ -599,9 +604,10 @@ class _SignalRWatch:
                     raise
                 except ApiError as error:
                     self._client._channel_failed(device_id, error, reopen=False)
-                    # A push can establish a channel despite a lost reply, but it
-                    # cannot overrule an explicit offline response.
-                    if device_id in self._pending_channels or isinstance(error, ApplianceOffline):
+                    if pending.delivering and not isinstance(error, ApplianceOffline):
+                        # The appliance's updates still arrive, so only the open is retried.
+                        self.retry_channel(device_id, failure=error)
+                    else:
                         self._retry_failed_open(device_id, error, reads)
                 else:
                     _LOGGER.debug("Update channel accepted for appliance %d", index)
@@ -697,8 +703,9 @@ class _SignalRWatch:
         if not update.properties.keys().isdisjoint(STATE_KEYS):
             if device_id in self._client._offline:
                 self._prompt_open(device_id, from_push=True)
-            else:
-                self._pending_channels.pop(device_id, None)
+            elif pending := self._pending_channels.get(device_id):
+                # The update can come from an earlier connection's open, so this one still goes out.
+                pending.delivering = True
         return device_id, update
 
     def _drain_channel_events(self) -> Iterator[tuple[str, ApiError | ChannelOpened]]:
@@ -726,7 +733,7 @@ class _SignalRWatch:
             next_ping = time.monotonic() + PING_INTERVAL
             last_received = time.monotonic()
             while True:
-                # Drain every queued result before a frame can clear a pending retry.
+                # Report every queued result before the frames that follow it.
                 for result in self._drain_channel_events():
                     yield result
                 for item in self._drain_frames():

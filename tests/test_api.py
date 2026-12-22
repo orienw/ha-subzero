@@ -1554,6 +1554,66 @@ async def test_each_appliance_retries_independently_and_a_read_wakes_its_retry(
         await stream.aclose()
 
 
+async def test_push_does_not_cancel_a_channel_open_still_waiting_its_turn(notification_stream):
+    client, _, _, sockets = notification_stream
+    opening, release = asyncio.Event(), asyncio.Event()
+
+    async def open_channel(device_id):
+        if device_id == "test-fridge":
+            opening.set()
+            await release.wait()
+
+    client.open_channel.side_effect = open_channel
+    stream = client.watch(["test-fridge", "test-oven"])
+    update = api.StateUpdate({"cav_light_on": True}, full=False)
+    first = asyncio.create_task(anext(stream))
+    try:
+        async with asyncio.timeout(2):
+            await opening.wait()
+            # The oven still delivers through the open from the previous connection.
+            await sockets[0].send_str(
+                json.dumps(notification(update.properties, device="test-oven")) + api.SEPARATOR
+            )
+            assert await first == ("test-oven", update)
+            release.set()
+            assert await anext(stream) == ("test-fridge", api.ChannelOpened())
+            assert await anext(stream) == ("test-oven", api.ChannelOpened())
+    finally:
+        await stream.aclose()
+
+
+async def test_push_keeps_a_failed_open_retrying_without_reporting_it_again(
+    notification_stream, monkeypatch
+):
+    client, _, _, sockets = notification_stream
+    monkeypatch.setattr(api.random, "uniform", lambda *_: 0)
+    failure = api.ApiError("Unavailable", status=500)
+    offline = api.ApplianceOffline()
+    client.open_channel.side_effect = [failure, failure, failure, offline, None]
+    stream = client.watch(["test-fridge"])
+    update = api.StateUpdate({"ref_door_ajar": True}, full=False)
+    try:
+        async with asyncio.timeout(2):
+            assert await anext(stream) == ("test-fridge", failure)
+            await sockets[0].send_str(json.dumps(notification(update.properties)) + api.SEPARATOR)
+            assert await anext(stream) == ("test-fridge", update)
+            # Updates arrive, so only an offline report matters to the listener.
+            pending = client._watch._pending_channels
+            following = asyncio.create_task(anext(stream))
+            for attempts in (2, 3, 4):
+                pending["test-fridge"].at = 0
+                client._watch._schedule_changed.set()
+                while client.open_channel.await_count < attempts:
+                    await asyncio.sleep(0)
+            assert await following == ("test-fridge", offline)
+            assert not pending["test-fridge"].delivering
+            client._watch.status_received("test-fridge")
+            assert await anext(stream) == ("test-fridge", api.ChannelOpened())
+            assert not pending
+    finally:
+        await stream.aclose()
+
+
 async def test_queued_channel_errors_precede_partial_updates_for_other_appliances(tokens):
     client = api.SubZeroClient(MagicMock(), "test-key", tokens)
     offline = api.ApplianceOffline()
