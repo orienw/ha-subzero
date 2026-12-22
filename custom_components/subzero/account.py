@@ -110,6 +110,8 @@ class SubZeroAccount:
         self._verifications: dict[str, asyncio.Task] = {}
         self._state_check_interval: int | None = None
         self._outage_checks = False
+        # Seconds of outage checks each established appliance has sat out.
+        self._skipped_seconds: dict[str, int] = {}
         self._cancel_state_checks: Callable[[], None] | None = None
         self.entry.async_on_unload(self._async_cancel_state_checks)
 
@@ -256,6 +258,7 @@ class SubZeroAccount:
             or not self._state_check_interval
             or not coordinator.can_verify_state
             or (pending is not None and not pending.done())
+            or not self._check_due(coordinator)
         ):
             return
         self._verifications[coordinator.device_id] = self.entry.async_create_background_task(
@@ -263,6 +266,16 @@ class SubZeroAccount:
             coordinator.async_verify_state(),
             "Sub-Zero state verification",
         )
+
+    def _check_due(self, coordinator: SubZeroCoordinator) -> bool:
+        """Keep an appliance with live updates on its configured interval during outage checks."""
+        if not self._outage_checks or not coordinator.live_updates_established:
+            return True
+        interval = status_poll_interval(self.entry)
+        skipped = self._skipped_seconds.get(coordinator.device_id, 0) + self._state_check_interval
+        due = 0 < interval <= skipped
+        self._skipped_seconds[coordinator.device_id] = 0 if due else skipped
+        return due
 
     @callback
     def set_error(self, error: Exception) -> None:

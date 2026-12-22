@@ -461,10 +461,10 @@ async def test_recovery_reads_again_when_the_channel_opens_around_its_read(fridg
     [
         (RateLimited(300), "off"),
         (ApplianceOffline(), "unavailable"),
-        (ApiError("Channel refused"), "unavailable"),
+        (ApiError("Unavailable", status=500), "off"),
     ],
 )
-async def test_only_a_deferred_channel_open_preserves_the_original_grace(
+async def test_only_an_offline_report_ends_the_original_grace(
     hass, freezer, fridge, error, expected
 ):
     coordinator, _ = fridge
@@ -705,7 +705,7 @@ async def test_status_during_failed_renewal_does_not_cover_gap_before_reopen(has
     assert hass.states.get(DOOR).state == "on"
 
 
-@pytest.mark.parametrize("after", ["nothing", "snapshot", "channel-error"])
+@pytest.mark.parametrize("after", ["nothing", "snapshot", "offline"])
 async def test_reply_spanning_a_connection_change_is_not_published(hass, freezer, fridge, after):
     coordinator, client = fridge
     reading, release = blocked_read(client, reply={**client.state.return_value, "ref_set_temp": 41})
@@ -715,8 +715,8 @@ async def test_reply_spanning_a_connection_change_is_not_published(hass, freezer
     coordinator.async_transport_error(ApiError("Stream disconnected"))
     if after != "nothing":
         coordinator.apply_update(snapshot(INCOMPLETE))
-    if after == "channel-error":
-        coordinator.on_channel_error(ApiError("Channel error"))
+    if after == "offline":
+        coordinator.on_channel_error(ApplianceOffline())
     release.set()
     with pytest.raises(HomeAssistantError, match="push connection changed"):
         await request
@@ -724,7 +724,7 @@ async def test_reply_spanning_a_connection_change_is_not_published(hass, freezer
     # undo an error that followed it.
     assert coordinator.data["ref_set_temp"] == 38
     assert ("ref_door_ajar" in coordinator.data) is (after == "nothing")
-    assert coordinator.last_update_success is (after != "channel-error")
+    assert coordinator.last_update_success is (after != "offline")
     assert not coordinator.live_updates_established
 
 

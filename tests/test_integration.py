@@ -1610,8 +1610,8 @@ async def test_status_checks_stop_for_an_appliance_whose_channel_is_offline(
     await hass.async_block_till_done()
     assert len(client.watched) == 2
     reads = client.state.await_count
-    # The appliance is offline, so it cannot reconfirm and checks would never end.
-    await updates.put(("test-fridge", ApiError("The appliance rejected opening its channel.")))
+    # The appliance cannot reconfirm until its channel reopens, so checks would never end.
+    await updates.put(("test-fridge", ApplianceOffline()))
     await hass.async_block_till_done()
     for _ in range(3):
         freezer.tick(60)
@@ -1619,6 +1619,72 @@ async def test_status_checks_stop_for_an_appliance_whose_channel_is_offline(
         await hass.async_block_till_done()
     assert client.state.await_count == reads
     assert not entry.runtime_data._outage_checks
+
+
+@pytest.mark.parametrize(("interval", "fridge_reads"), [(0, 0), (120, 3), (300, 1)])
+async def test_an_appliance_whose_channel_keeps_failing_stays_available_on_status_checks(
+    hass, freezer, oven_loaded, monkeypatch, interval, fridge_reads
+):
+    entry, client, updates = oven_loaded
+    monkeypatch.setattr("custom_components.subzero.coordinator.random.uniform", lambda *_: 0)
+    hass.config_entries.async_update_entry(
+        entry, options={**entry.options, "status_poll_interval": interval}
+    )
+    failure = ApiError("Unavailable", status=500)
+    await updates.put(ApiError("Stream disconnected"))
+    await hass.async_block_till_done()
+    freezer.tick(31)
+    async_fire_time_changed(hass, dt_util.utcnow())
+    await hass.async_block_till_done()
+    await updates.put(ChannelOpened())
+    await updates.put(("test-oven", failure))
+    await hass.async_block_till_done()
+    coordinators = entry.runtime_data.coordinators
+    assert coordinators["test-fridge"].live_updates_established
+    client.state.reset_mock()
+    # Three grace periods pass while each retry fails.
+    for _ in range(12):
+        freezer.tick(30)
+        async_fire_time_changed(hass, dt_util.utcnow())
+        await hass.async_block_till_done()
+        await updates.put(("test-oven", failure))
+        await hass.async_block_till_done()
+        assert hass.states.get("switch.wall_oven_oven_light").state == "off"
+    reads = [read.args[0] for read in client.state.await_args_list]
+    assert reads.count("test-oven") == 6
+    # The fridge has live updates, so it keeps the configured interval.
+    assert reads.count("test-fridge") == fridge_reads
+
+    await updates.put(("test-oven", ChannelOpened()))
+    await hass.async_block_till_done()
+    assert coordinators["test-oven"].live_updates_established
+    freezer.tick(30)
+    async_fire_time_changed(hass, dt_util.utcnow())
+    await hass.async_block_till_done()
+    assert not entry.runtime_data._outage_checks
+
+
+async def test_a_channel_that_fails_at_startup_leaves_the_appliance_on_status_checks(
+    hass, freezer, loaded, monkeypatch
+):
+    entry, client, updates, _, _ = loaded
+    failure = ApiError("Unavailable", status=500)
+    hass.config_entries.async_update_entry(entry, options={"status_poll_interval": 0})
+    monkeypatch.setattr(
+        "tests.conftest.setup_channel_events", lambda hass, _: [("test-fridge", failure)]
+    )
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    client.state.reset_mock()
+    for _ in range(4):
+        freezer.tick(60)
+        async_fire_time_changed(hass, dt_util.utcnow())
+        await hass.async_block_till_done()
+        assert hass.states.get("binary_sensor.kitchen_refrigerator_door").state == "off"
+    assert client.state.await_count == 4
+    await updates.put(ChannelOpened())
+    await hass.async_block_till_done()
+    assert entry.runtime_data.coordinators["test-fridge"].live_updates_established
 
 
 REJECTED = ApiError("The appliance rejected opening its channel.")
@@ -1826,7 +1892,7 @@ async def test_failed_status_read_leaves_recovery_to_the_connection(hass, loaded
 async def test_offline_channel_waits_for_reopen_before_status_checks(hass, loaded):
     entry, client, updates, _, _ = loaded
     coordinator = entry.runtime_data.coordinators["test-fridge"]
-    await updates.put(("test-fridge", ApiError("Appliance offline")))
+    await updates.put(("test-fridge", ApplianceOffline()))
     await hass.async_block_till_done()
     client.state.reset_mock()
     started = dt_util.utcnow()

@@ -127,7 +127,7 @@ class PushLink:
         self.epoch = 0
         # The appliance's update channel is open on the current connection.
         self.channel_open = False
-        # The channel was refused on a working stream.
+        # The channel was refused on a working stream because the appliance is offline.
         self.channel_refused = False
         # Only an accepted open clears this, even if intervening retries fail differently.
         self.awaiting_reopen = False
@@ -168,7 +168,8 @@ class PushLink:
             self.awaiting_reopen = True
         self.error = error
         self.channel_open = False
-        self.channel_refused = True
+        # Reads can keep the appliance available after any other failure.
+        self.channel_refused = self.awaiting_reopen
         self.cancel_grace()
 
     def channel_opened(self) -> bool:
@@ -358,8 +359,9 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
 
     @callback
     def on_channel_error(self, error: ApiError) -> None:
-        if isinstance(error, RateLimited) and self._push.in_grace:
-            # Deferring an open during reconnection does not end the grace period.
+        if self._push.in_grace and not isinstance(error, ApplianceOffline):
+            # A failed open during reconnection does not end the grace period.
+            self._push.error = error
             return
         self._push.channel_failed(error)
         self.cancel_recovery()

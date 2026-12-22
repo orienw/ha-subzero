@@ -208,13 +208,12 @@ async def test_confirm_transitions(
 
 async def test_refused_channel_needs_a_read_after_it_reopens():
     link, expired, tasks = make_link(grace_seconds=10)
-    error = ApiError("Channel refused")
-    link.channel_failed(error)
+    link.channel_failed(ApplianceOffline())
     assert not link.established
     assert link.channel_refused
     assert not link.channel_open
     assert link.expired
-    assert link.epoch == 0
+    assert link.epoch == 1
     try:
         # A read while the channel is down keeps state for a grace window only.
         link.confirm(push_connected=True)
@@ -223,7 +222,7 @@ async def test_refused_channel_needs_a_read_after_it_reopens():
         link.channel_opened()
         assert not link.channel_refused
         # A read from before the channel opened is no longer current.
-        assert link.epoch == 1
+        assert link.epoch == 2
         assert not link.established
         link.confirm(push_connected=True)
         assert link.established
@@ -242,7 +241,8 @@ async def test_only_an_offline_report_invalidates_a_read_on_an_open_channel(offl
     error = ApplianceOffline() if offline else ApiError("Channel refused")
     link.channel_failed(error)
     assert link.epoch == epoch + int(offline)
-    assert link.channel_refused
+    # Only an offline appliance has nothing for status checks to read.
+    assert link.channel_refused is offline
     assert not link.channel_open
     link.channel_failed(error)
     assert link.epoch == epoch + int(offline)
@@ -250,12 +250,12 @@ async def test_only_an_offline_report_invalidates_a_read_on_an_open_channel(offl
 
 async def test_stream_failure_replaces_a_refused_channel():
     link, _, tasks = make_link()
-    link.channel_failed(ApiError("Channel refused"))
+    link.channel_failed(ApplianceOffline())
     advanced = link.fail(ApiError("Stream disconnected"), lost=True, can_grace=True)
     assert advanced
     assert not link.channel_refused
     assert not link.channel_open
-    assert link.epoch == 1
+    assert link.epoch == 2
     assert tasks == []
 
 
