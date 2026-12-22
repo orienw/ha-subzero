@@ -162,10 +162,11 @@ class SubZeroClimate(SubZeroEntity, ClimateEntity):
         if self._oven and mode == HVACMode.HEAT:
             await self.coordinator.async_start(f"{self._prefix}_unit_on", round(value))
             return
-        properties = {self.entity_description.key: round(value)}
-        if self._oven and mode is not None:
-            properties[f"{self._prefix}_unit_on"] = False
-        await self.coordinator.async_set_properties(properties)
+        if self._oven and mode == HVACMode.OFF:
+            # An unconfirmed or refused temperature must not leave the oven on.
+            await self.async_set_hvac_mode(mode)
+            return
+        await self.coordinator.async_set_properties({self.entity_description.key: round(value)})
 
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
         if hvac_mode not in self.hvac_modes:

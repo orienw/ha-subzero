@@ -621,6 +621,33 @@ async def test_start_at_a_temperature_checks_the_one_supplied(hass, appliances):
     ]
 
 
+@pytest.mark.parametrize("running", [True, False])
+async def test_turning_an_oven_off_with_a_temperature_sends_only_the_off(hass, appliances, running):
+    if running:
+        await appliances.update("oven", {"cav_unit_on": True})
+    else:
+        await appliances.update("oven", IDLE_REMOTE_READY)
+        await select_cooking_mode(hass, "Bake")
+
+    async def write(device_id, key, value):
+        # A temperature sent here would never be confirmed.
+        if key == "cav_unit_on":
+            properties = {key: value, "cav_remote_ready": False}
+            appliances.states[device_id].update(properties)
+            await appliances.updates.put((device_id, StateUpdate(properties, full=False)))
+
+    appliances.client.set_property.side_effect = write
+    await hass.services.async_call(
+        "climate",
+        "set_temperature",
+        {"entity_id": "climate.oven_upper_oven", "temperature": 400, "hvac_mode": "off"},
+        blocking=True,
+    )
+    appliances.client.set_property.assert_awaited_once_with("oven", "cav_unit_on", False)
+    await hass.async_block_till_done()
+    assert hass.states.get("climate.oven_upper_oven").state == "off"
+
+
 async def test_settings_chosen_for_a_start_last_while_the_oven_stays_in_remote_ready(
     hass, appliances
 ):
