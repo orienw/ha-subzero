@@ -91,7 +91,7 @@ See the [reference guide](docs/reference.md) for temperature ranges, timers, pro
 
 ### Reacting to appliance alerts
 
-Each appliance has an **Appliance event** entity. It receives alerts through live updates and notification history from status reads, even with Firebase turned off.
+Each appliance has an **Appliance event** entity. It receives alerts through live updates, including the notification history that full updates carry, even with Firebase turned off.
 
 To get a phone notification when the oven finishes self-cleaning, create an automation in **Settings → Automations & scenes**.
 
@@ -122,7 +122,7 @@ For [all event types and a double oven preheat example](docs/reference.md#events
 
 ### When to enable Firebase appliance alerts
 
-If you rely on timely alerts for timers, preheating, or finished wash cycles, enable **Firebase appliance alerts** in **Configure**. It can deliver an alert while the live connection is recovering, before the next status read. Home Assistant suppresses duplicate alerts automatically. Sensor readings still come from live updates and status reads.
+If you rely on timely alerts for timers, preheating, or finished wash cycles, enable **Firebase appliance alerts** in **Configure**. It can deliver an alert while the live connection is down. Without it, those alerts wait until live updates return. Home Assistant suppresses duplicate alerts automatically. Sensor readings still come from live updates and status reads.
 
 **Service required**, **Appliance fault**, and **Feedback request** alerts arrive only through live updates or notification history.
 

@@ -199,7 +199,7 @@ Each event includes these attributes:
 | `code` | Numeric alert code reported by the appliance. |
 | `sequence` | Sequence number reported with the alert. |
 | `appliance_timestamp` | When the alert occurred, according to the appliance clock. |
-| `source` | Where the alert arrived from: `channel` (live update), `history` (notification history in a status read or full update), or `firebase` (Firebase alert). |
+| `source` | Where the alert arrived from: `channel` (live update), `history` (notification history in a full live update), or `firebase` (Firebase alert). |
 | `received_at` | UTC timestamp when Home Assistant processed the alert. |
 
 Live updates and notification history deliver alerts by default. Enable **Firebase appliance alerts** in **Configure** for a second way to receive time-sensitive alerts if the live connection drops or misses a message. Firebase delivers alerts to the same **Appliance event** entities. Sensor readings still come from live updates and status reads. Compare `appliance_timestamp` and `received_at` to spot a delayed alert.
@@ -240,7 +240,7 @@ Service required, appliance fault, and feedback request alerts are not delivered
 
 ### History, deduplication, and clock behavior
 
-The first full update or status read after loading records existing notification history as a baseline without replaying older events. If that initial observation omits history, later history records are filtered against the integration's startup time. New events found in subsequent status reads are delivered immediately, including while live updates are recovering.
+The first full live update after loading records existing notification history as a baseline without replaying older events. If a status read comes first, later history records are filtered against the integration's startup time. Status reads do not normally include notification history, so an alert missed while live updates are down arrives with the next full live update, or through Firebase if you enable it.
 
 Duplicate alerts across live updates, notification history, and Firebase are suppressed while the integration remains loaded. Separate occurrences with identical identifiers and timestamps cannot be distinguished.
 
@@ -276,7 +276,7 @@ Home Assistant raises a repair warning when Firebase appliance alerts fail three
 
 Concurrent callers share reads, and canceling one caller does not interrupt a read needed by others. If a live update arrives during a read, its values take precedence over the reply unless Home Assistant [skips them as out of order](#live-updates-periodic-checks-and-availability). The read can succeed even when a delayed update supplies an older value.
 
-If the live connection changes while the read is in flight, the reply's state is discarded so an older reply cannot overwrite newer state, though any alert history in the reply is still processed. The action fails (stopping an automation unless `continue_on_error` is enabled) if the read fails, the live connection changes during the read, or the reply carries no usable state. A status reply that omits an optional key does not fail the action.
+If the live connection changes while the read is in flight, the reply's state is discarded so an older reply cannot overwrite newer state. The action fails (stopping an automation unless `continue_on_error` is enabled) if the read fails, the live connection changes during the read, or the reply carries no usable state. A status reply that omits an optional key does not fail the action.
 
 `homeassistant.update_entity` also waits for a read; use `subzero.read_status` when failed confirmation must stop an automation.
 
