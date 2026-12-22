@@ -714,6 +714,27 @@ async def test_hoods_are_omitted_from_setup_and_configure(hass, tokens):
         assert [item["value"] for item in selector.config["options"]] == list(DEVICES)
 
 
+async def test_an_abandoned_setup_dialog_does_not_block_a_new_one(hass, tokens):
+    flows = hass.config_entries.flow
+    with (
+        patch("custom_components.subzero.config_flow.SubZeroLogin.login", return_value=tokens),
+        patch("custom_components.subzero.api.SubZeroClient.appliances", return_value=APPLIANCES),
+        patch("custom_components.subzero.async_setup_entry", return_value=True),
+    ):
+        abandoned, result = [
+            await flows.async_init(DOMAIN, context={"source": "user"}, data=CREDENTIALS)
+            for _ in range(2)
+        ]
+        assert abandoned["step_id"] == result["step_id"] == "device"
+        result = await flows.async_configure(result["flow_id"], {"device_ids": list(DEVICES)})
+        await hass.async_block_till_done()
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        assert not flows.async_progress()
+        with pytest.raises(UnknownFlow):
+            await flows.async_configure(abandoned["flow_id"], {"device_ids": list(DEVICES)})
+    assert len(hass.config_entries.async_entries(DOMAIN)) == 1
+
+
 @pytest.mark.parametrize(("legacy", "malformed"), [(True, False), (False, False), (False, True)])
 async def test_second_setup_of_the_same_account_aborts(hass, tokens, legacy, malformed):
     data = {"tokens": {} if malformed else token_state(tokens)}

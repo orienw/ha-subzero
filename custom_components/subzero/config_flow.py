@@ -155,7 +155,8 @@ class SubZeroConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 # and the listener here does not reload when tokens are saved.
                 self.hass.config_entries.async_schedule_reload(original.entry_id)
                 return result
-            await self.async_set_unique_id(user_id)
+            # Creating the entry closes any setup dialog left open for this account.
+            await self.async_set_unique_id(user_id, raise_on_progress=False)
             if any(
                 (entry.data["tokens"].get("user_id") or entry.unique_id or "").lower() == user_id
                 for entry in self._async_current_entries()
