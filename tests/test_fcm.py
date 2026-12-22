@@ -5,7 +5,7 @@ import os
 from base64 import urlsafe_b64encode
 from datetime import timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import http_ece
 import pytest
@@ -101,6 +101,7 @@ def push_clients(monkeypatch):
             self.save = save
             self.tasks = []
             self.do_listen = False
+            self.login_stalled = False
             clients.append(self)
 
         async def checkin_or_register(self):
@@ -1104,6 +1105,49 @@ async def test_a_listener_that_never_connects_raises_a_repair(
     monkeypatch.setattr(fcm.PushClient, "is_started", lambda self: True)
     await wait_a_pass(hass, freezer, 61)
     assert firebase_issue(hass, entry) is None
+
+
+@fridge
+async def test_a_login_that_is_never_answered_is_restarted_and_raises_a_repair(
+    hass, freezer, cloud_appliance, alerts, monkeypatch
+):
+    entry = cloud_appliance.entry
+    alerts._save_credentials(
+        {
+            "gcm": {"android_id": "1", "security_token": "2"},
+            "fcm": {"registration": {"token": "test-token"}},
+        }
+    )
+    connections = []
+
+    async def connect(host, port, ssl_context):
+        connections.append(MagicMock(drain=AsyncMock(), wait_closed=AsyncMock()))
+        return asyncio.StreamReader(), connections[-1]
+
+    monkeypatch.setattr(PushClient, "_open_connection", staticmethod(connect))
+    monkeypatch.setattr(PushClient, "checkin_or_register", AsyncMock(return_value="test-token"))
+
+    async def wait_for_login(count):
+        for _ in range(100_000):
+            if len(connections) == count and connections[-1].write.called:
+                break
+            await asyncio.sleep(0)
+        assert len(connections) == count
+        await hass.async_block_till_done()
+
+    alerts.start()
+    await wait_for_login(1)
+    # A reply can still come before the next health check.
+    await wait_a_pass(hass, freezer, 59)
+    assert len(connections) == 1
+    for count in range(2, 5):
+        assert firebase_issue(hass, entry) is None
+        await wait_a_pass(hass, freezer, 61)
+        await wait_for_login(count)
+        connections[-2].close.assert_called()
+    assert firebase_issue(hass, entry).translation_placeholders == {
+        "problem": "Home Assistant could not stay connected to Firebase"
+    }
 
 
 @fridge

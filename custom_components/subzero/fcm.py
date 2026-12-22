@@ -12,7 +12,7 @@ from collections.abc import Callable, Iterable
 from contextlib import suppress
 from datetime import UTC, datetime
 
-from firebase_messaging import FcmPushClient, FcmRegisterConfig
+from firebase_messaging import FcmPushClient, FcmPushClientRunState, FcmRegisterConfig
 from firebase_messaging.fcmpushclient import ErrorType
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
@@ -96,6 +96,20 @@ class PushClient(FcmPushClient):
         # answer by default, which holds up every stop and reload.
         return await asyncio.open_connection(
             host=host, port=port, ssl=ssl_context, ssl_shutdown_timeout=1
+        )
+
+    _login_started = 0.0
+
+    async def _login(self) -> None:
+        self._login_started = time.monotonic()
+        await super()._login()
+
+    @property
+    def login_stalled(self) -> bool:
+        """Whether a login went unanswered, which the library would wait on forever."""
+        return (
+            self.run_state is FcmPushClientRunState.STARTING_LOGIN
+            and time.monotonic() - self._login_started >= HEALTH_CHECK_INTERVAL
         )
 
     def _handle_data_message(self, msg) -> None:
@@ -266,6 +280,7 @@ class FcmAlerts:
                         or not self.push.do_listen
                         or not self.push.tasks
                         or any(task.done() for task in self.push.tasks)
+                        or self.push.login_stalled
                     ):
                         previous = self.push
                         # A client whose setup failed never listened, and that failure counted.
