@@ -648,7 +648,7 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
     async def async_start(self, key: str, temperature: int | None = None) -> None:
         """Start with the app's writes, from the state left by earlier commands."""
         async with self._command():
-            if self.data.get(key) is True:
+            if control_matches(self.data, key, True, dt_util.utcnow(), self.clock_zone):
                 prefix = key.removesuffix("_unit_on")
                 properties = {} if temperature is None else {f"{prefix}_set_temp": temperature}
                 await self._async_write({**properties, key: True})

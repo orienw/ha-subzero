@@ -1703,6 +1703,40 @@ async def test_delayed_wash_cancel_requires_the_delay_to_end(hass, appliances, c
         assert appliances.client.state.await_count == reads + 1
 
 
+@pytest.mark.parametrize("remote_ready", [True, False])
+@pytest.mark.parametrize("presses", [1, 2])
+async def test_delayed_wash_start_is_confirmed_by_its_delay_and_sent_once(
+    hass, appliances, presses, remote_ready
+):
+    await appliances.update(
+        "dishwasher", {"remote_ready": True, "wash_status": 1, "delay_start_timer_duration": 2}
+    )
+    entity_id = "button.dishwasher_start_wash_cycle"
+    assert hass.states.get(entity_id).state != "unavailable"
+
+    async def start(device_id, key, value):
+        # The dishwasher waits without reporting the cycle on or its status as delayed.
+        properties = {"delay_start_timer_active": True, "remote_ready": remote_ready}
+        appliances.states[device_id].update(properties)
+        await appliances.updates.put((device_id, StateUpdate(properties, full=False)))
+
+    appliances.client.set_property.side_effect = start
+    results = await asyncio.gather(
+        *(
+            hass.services.async_call("button", "press", {"entity_id": entity_id}, blocking=True)
+            for _ in range(presses)
+        ),
+        return_exceptions=True,
+    )
+    assert results[0] is None
+    for error in results[1:]:
+        assert isinstance(error, ServiceValidationError)
+        assert str(error) == "The dishwasher is already waiting for a delayed start."
+    appliances.client.set_property.assert_awaited_once_with("dishwasher", "wash_cycle_on", True)
+    await hass.async_block_till_done()
+    assert hass.states.get(entity_id).state == "unavailable"
+
+
 async def test_dishwasher_cancel_follows_wash_status(hass, appliances):
     entity_id = "button.dishwasher_cancel_wash_cycle"
     for status in (0, 6):

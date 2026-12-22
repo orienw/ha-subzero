@@ -350,13 +350,10 @@ def control_matches(
             ready = key.replace("unit_on", "remote_ready")
             if ready in data and data[ready] is not False:
                 return False
-        if (
-            key == "wash_cycle_on"
-            and value is False
-            and data.get("delay_start_timer_active") is True
-        ):
-            # A delayed start can report the cycle off before cancellation.
-            return False
+        if key == "wash_cycle_on" and data.get("delay_start_timer_active") is True:
+            # A delayed start can report the cycle off while it waits, so the active
+            # delay shows that the start took effect and a cancel has not.
+            return value
         return data.get(key) == value and isinstance(data.get(key), bool) == isinstance(value, bool)
     prefix = KITCHEN_TIMERS[key]
     if value == 0:
@@ -407,6 +404,8 @@ def held_for_start(data: dict, key: str) -> bool:
 
 def validate_remote_start(data: dict, key: str) -> None:
     if key == "wash_cycle_on":
+        if data.get("delay_start_timer_active") is True:
+            raise ServiceValidationError("The dishwasher is already waiting for a delayed start.")
         if data.get("remote_ready") is not True:
             raise ServiceValidationError(
                 "Enable Remote Ready on the dishwasher before starting it."
