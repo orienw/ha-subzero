@@ -155,6 +155,9 @@ class SubZeroAccount:
         if not self.coordinators:
             return
         self._verification_order = cycle(self.coordinators.values())
+        for coordinator in self.coordinators.values():
+            # The event entity does not exist until the platforms load.
+            coordinator.hold_events()
         self.entry.async_create_background_task(self.hass, self.listen(), "Sub-Zero notifications")
         try:
             try:

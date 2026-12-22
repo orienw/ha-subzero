@@ -1621,6 +1621,53 @@ async def test_status_checks_stop_for_an_appliance_whose_channel_is_offline(
     assert not entry.runtime_data._outage_checks
 
 
+async def test_an_alert_that_arrives_during_a_reload_is_delivered_once_the_entity_exists(
+    hass, loaded
+):
+    entry, client, updates, _, _ = loaded
+    entity_id = "event.kitchen_appliance_event"
+    alert = {
+        "notif_seq": 1,
+        "notif_type": 101,
+        "timestamp": (dt_util.utcnow() + timedelta(seconds=1)).isoformat(),
+    }
+    reading, release = asyncio.Event(), asyncio.Event()
+
+    async def state(_device_id):
+        reading.set()
+        await release.wait()
+        return dict(client.state.return_value)
+
+    client.state.side_effect = state
+    changes = async_capture_events(hass, EVENT_STATE_CHANGED)
+    reload = asyncio.create_task(hass.config_entries.async_reload(entry.entry_id))
+    await asyncio.wait_for(reading.wait(), 1)
+    # Setup is still reading status, so the platforms have not loaded.
+    updates.put_nowait(StateUpdate({"notifs": [alert]}, full=False))
+    while not updates.empty():
+        await asyncio.sleep(0)
+    release.set()
+    assert await reload
+    await hass.async_block_till_done()
+    # The same alert from history and Firebase stays a duplicate.
+    coordinator = entry.runtime_data.coordinators["test-fridge"]
+    snapshot = {**client.state.return_value, "notifs": [alert]}
+    await updates.put(StateUpdate(snapshot, full=True))
+    await hass.async_block_till_done()
+    coordinator.async_receive_event(
+        dt_util.parse_datetime(alert["timestamp"]).replace(microsecond=0), 1, 101, source="firebase"
+    )
+    await hass.async_block_till_done()
+    delivered = [
+        change.data["new_state"].attributes["event_type"]
+        for change in changes
+        if change.data["entity_id"] == entity_id
+        and change.data["new_state"] is not None
+        and change.data["new_state"].state not in {"unknown", "unavailable"}
+    ]
+    assert delivered == ["refrigerator_door_ajar"]
+
+
 @pytest.mark.parametrize(("interval", "fridge_reads"), [(0, 0), (120, 3), (300, 1)])
 async def test_an_appliance_whose_channel_keeps_failing_stays_available_on_status_checks(
     hass, freezer, oven_loaded, monkeypatch, interval, fridge_reads

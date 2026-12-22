@@ -276,6 +276,8 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
         )
         self._events = EventTracker(dt_util.utcnow())
         self._event_listeners: list[Callable[[dict], None]] = []
+        # Events held while the event entity is set up; None delivers them at once.
+        self._held_events: list[dict] | None = None
         self._followup_task: asyncio.Task | None = None
         self._followup_alert = False
         self._last_followup = 0.0
@@ -518,6 +520,21 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
         return lambda: self._event_listeners.remove(listener)
 
     @callback
+    def hold_events(self) -> None:
+        self._held_events = []
+
+    @callback
+    def release_events(self) -> None:
+        events, self._held_events = self._held_events, None
+        for event in events or ():
+            self._deliver_event(event)
+
+    @callback
+    def _deliver_event(self, event: dict) -> None:
+        for listener in self._event_listeners:
+            listener(event)
+
+    @callback
     def _process_events(self, properties: dict, *, history: bool) -> None:
         deliver, records = self._events.extract_records(
             properties, self.clock_zone, history=history
@@ -540,8 +557,10 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
         event = self._events.record(timestamp, sequence, code, deliver=deliver, source=source)
         if event is None:
             return
-        for listener in self._event_listeners:
-            listener(event)
+        if self._held_events is None:
+            self._deliver_event(event)
+        else:
+            self._held_events.append(event)
         self.async_schedule_followup(alert=True)
 
     @property
