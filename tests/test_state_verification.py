@@ -234,6 +234,17 @@ async def test_direct_read_rebases_snapshot_age(dated):
     assert coordinator.data["uptime"] == "12:30:00"
 
 
+async def test_ignored_older_snapshot_still_delivers_its_alerts(dated):
+    coordinator, _, _, older = dated
+    events = []
+    coordinator.async_add_event_listener(events.append)
+    missed = snapshot(older, notifs=[alert(1)])
+    for _ in range(2):
+        assert coordinator.apply_update(missed) is False
+    assert coordinator.data["ref_door_ajar"] is True
+    assert [event["code"] for event in events] == [101]
+
+
 @pytest.mark.parametrize(("uptime", "accepted"), [("12:59:01", True), ("12:59:00", False)])
 async def test_old_full_push_allows_uptime_truncation_tolerance(dated, uptime, accepted):
     coordinator, _, _, older = dated

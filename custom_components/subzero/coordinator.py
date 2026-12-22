@@ -1121,8 +1121,10 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
             return False
         if update.full and snapshot_is_older(update.properties, self.data, self.clock_zone):
             _LOGGER.debug("Ignoring an older snapshot from %s", self.device["name"])
-            # It is not state, but it did arrive on the appliance's channel.
+            # It is not state, but it did arrive on the appliance's channel, and the
+            # alerts in its history still happened.
             self.on_channel_opened(recover=recover)
+            self._process_events(update.properties, history=True)
             return False
         self.unrecognized_keys.update(update.properties.keys() - STATE_KEYS)
         properties = {key: value for key, value in update.properties.items() if key in STATE_KEYS}
