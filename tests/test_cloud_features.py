@@ -1385,6 +1385,37 @@ async def test_failed_timer_dismiss_is_not_success(hass, appliances, domain, ser
     assert appliances.client.set_property.await_count == 3
 
 
+@pytest.mark.parametrize(
+    ("domain", "service", "data", "prefix", "suffix"),
+    [
+        (
+            "button",
+            "press",
+            {"entity_id": "button.oven_dismiss_kitchen_timer_1"},
+            "kitchen_timer",
+            "1",
+        ),
+        (
+            "number",
+            "set_value",
+            {"entity_id": "number.oven_kitchen_timer_2_duration", "value": 0},
+            "kitchen_timer2",
+            "2",
+        ),
+    ],
+)
+async def test_acknowledged_dismiss_must_clear_the_finished_timer(
+    hass, appliances, domain, service, data, prefix, suffix
+):
+    # The cloud acknowledges the write but the appliance still reports a finished timer.
+    await appliances.update("oven", {f"{prefix}_active": False, f"{prefix}_complete": True})
+    appliances.behavior["accept"] = False
+    with pytest.raises(HomeAssistantError, match="did not confirm"):
+        await hass.services.async_call(domain, service, data, blocking=True)
+    assert hass.states.get(f"binary_sensor.oven_kitchen_timer_{suffix}_complete").state == "on"
+    assert appliances.client.set_property.await_count == 3
+
+
 @pytest.mark.parametrize("status", [401, 403])
 async def test_a_refused_control_fails_at_once_without_a_sign_in_prompt(hass, appliances, status):
     appliances.client.set_property.side_effect = ApiError(

@@ -357,7 +357,11 @@ def control_matches(
         return data.get(key) == value and isinstance(data.get(key), bool) == isinstance(value, bool)
     prefix = KITCHEN_TIMERS[key]
     if value == 0:
-        return data.get(f"{prefix}_active") is False
+        # A finished timer is already inactive. Dismissing it must clear the
+        # completion flag too, on appliances that report one.
+        return (
+            data.get(f"{prefix}_active") is False and data.get(f"{prefix}_complete", False) is False
+        )
     end = appliance_datetime(data.get(f"{prefix}_end_time"), zone)
     # The appliance clock has been seen within about 15 seconds of real time.
     return (
