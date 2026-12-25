@@ -1290,12 +1290,25 @@ async def test_zero_clears_a_finished_timer(hass, appliances, prefix, entity_id)
     appliances.client.set_property.assert_awaited_once_with("oven", f"{prefix}_duration", 0)
 
 
+async def test_zero_sends_nothing_to_an_idle_timer_with_no_completion_value(hass, appliances):
+    await appliances.update("oven", {"kitchen_timer_complete": None})
+    await hass.services.async_call(
+        "number",
+        "set_value",
+        {"entity_id": "number.oven_kitchen_timer_1_duration", "value": 0},
+        blocking=True,
+    )
+    appliances.client.set_property.assert_not_awaited()
+
+
+# A Wolf M series oven reports a finished timer active until it is dismissed.
+@pytest.mark.parametrize("active", [True, False])
 @pytest.mark.parametrize(("prefix", "suffix"), [("kitchen_timer", "_1"), ("kitchen_timer2", "_2")])
-async def test_dismiss_button_clears_a_finished_timer(hass, appliances, prefix, suffix):
+async def test_dismiss_button_clears_a_finished_timer(hass, appliances, prefix, suffix, active):
     entity_id = f"button.oven_dismiss_kitchen_timer{suffix}"
     complete = f"binary_sensor.oven_kitchen_timer{suffix}_complete"
     assert hass.states.get(entity_id).state == "unavailable"
-    await appliances.update("oven", {f"{prefix}_active": False, f"{prefix}_complete": True})
+    await appliances.update("oven", {f"{prefix}_active": active, f"{prefix}_complete": True})
     assert hass.states.get(entity_id).state != "unavailable"
     await hass.services.async_call("button", "press", {"entity_id": entity_id}, blocking=True)
     appliances.client.set_property.assert_awaited_once_with("oven", f"{prefix}_duration", 0)
