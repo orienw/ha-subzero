@@ -73,6 +73,12 @@ def message(device_id="appliance", code=209, sequence=50, timestamp=None):
     }
 
 
+def set_firebase_alerts(hass, entry, enabled):
+    hass.config_entries.async_update_entry(
+        entry, options={**entry.options, "firebase_alerts": enabled}
+    )
+
+
 @pytest.fixture
 async def alerts(hass, cloud_appliance):
     client = cloud_appliance.client
@@ -637,15 +643,11 @@ async def test_disabling_firebase_during_checkin_does_not_start_subscription_syn
     monkeypatch.setattr(
         "custom_components.subzero.fcm.PushClient.checkin_or_register", delayed_checkin
     )
-    hass.config_entries.async_update_entry(
-        entry, options={**entry.options, "firebase_alerts": True}
-    )
+    set_firebase_alerts(hass, entry, True)
     try:
         await asyncio.wait_for(checkin_started.wait(), 1)
         starting = account.alerts
-        hass.config_entries.async_update_entry(
-            entry, options={**entry.options, "firebase_alerts": False}
-        )
+        set_firebase_alerts(hass, entry, False)
         await asyncio.wait_for(starting._stop.wait(), 1)
     finally:
         release_checkin.set()
@@ -672,9 +674,7 @@ async def test_persisted_credentials_and_interval_changes_do_not_restart_firebas
 ):
     entry = cloud_appliance.entry
     account = entry.runtime_data
-    hass.config_entries.async_update_entry(
-        entry, options={**entry.options, "firebase_alerts": True}
-    )
+    set_firebase_alerts(hass, entry, True)
     await hass.async_block_till_done()
     manager = account.alerts
     assert manager is not None and manager.subscription_healthy
@@ -700,9 +700,7 @@ async def test_firebase_changes_wait_for_stop_and_respect_unload(
 ):
     entry = cloud_appliance.entry
     account = entry.runtime_data
-    hass.config_entries.async_update_entry(
-        entry, options={**entry.options, "firebase_alerts": True}
-    )
+    set_firebase_alerts(hass, entry, True)
     await hass.async_block_till_done()
     assert account.alerts is not None and account.alerts.subscription_healthy
     first = push_clients[0]
@@ -717,14 +715,10 @@ async def test_firebase_changes_wait_for_stop_and_respect_unload(
         await original_stop(push)
 
     monkeypatch.setattr(type(first), "stop", delayed_stop)
-    hass.config_entries.async_update_entry(
-        entry, options={**entry.options, "firebase_alerts": False}
-    )
+    set_firebase_alerts(hass, entry, False)
     try:
         await asyncio.wait_for(stop_started.wait(), 1)
-        hass.config_entries.async_update_entry(
-            entry, options={**entry.options, "firebase_alerts": True}
-        )
+        set_firebase_alerts(hass, entry, True)
         await asyncio.sleep(0)
         assert len(push_clients) == 1
         if unload:
@@ -789,22 +783,16 @@ async def test_reenabling_firebase_waits_for_server_cleanup_before_subscribing(
     client.alert_types.side_effect = read_subscriptions
     client.subscribe_alerts.side_effect = subscribe
     client.unsubscribe_all_alerts.side_effect = delayed_cleanup
-    hass.config_entries.async_update_entry(
-        entry, options={**entry.options, "firebase_alerts": True}
-    )
+    set_firebase_alerts(hass, entry, True)
     await hass.async_block_till_done()
     assert account.alerts is not None and account.alerts.subscription_healthy
     desired = set(subscribed)
     assert desired
-    hass.config_entries.async_update_entry(
-        entry, options={**entry.options, "firebase_alerts": False}
-    )
+    set_firebase_alerts(hass, entry, False)
     try:
         await asyncio.wait_for(cleanup_started.wait(), 1)
         cleaning = account.alerts
-        hass.config_entries.async_update_entry(
-            entry, options={**entry.options, "firebase_alerts": True}
-        )
+        set_firebase_alerts(hass, entry, True)
         await asyncio.wait_for(cleaning._stop.wait(), 1)
         await asyncio.sleep(0)
         release_cleanup.set()
@@ -858,15 +846,11 @@ async def test_disabling_firebase_waits_for_server_subscription_before_cleanup(
 
     client.subscribe_alerts.side_effect = delayed_subscribe
     client.unsubscribe_all_alerts.side_effect = cleanup
-    hass.config_entries.async_update_entry(
-        entry, options={**entry.options, "firebase_alerts": True}
-    )
+    set_firebase_alerts(hass, entry, True)
     try:
         await asyncio.wait_for(subscribe_started.wait(), 1)
         subscribing = account.alerts
-        hass.config_entries.async_update_entry(
-            entry, options={**entry.options, "firebase_alerts": False}
-        )
+        set_firebase_alerts(hass, entry, False)
         await asyncio.wait_for(subscribing._stop.wait(), 1)
         await asyncio.sleep(0)
         release_subscribe.set()
@@ -1172,9 +1156,7 @@ async def test_device_page_removal_stops_alerts_and_keeps_the_account(
     hass, cloud_appliance, alerts, push_clients
 ):
     entry = cloud_appliance.entry
-    hass.config_entries.async_update_entry(
-        entry, options={**entry.options, "firebase_alerts": True}
-    )
+    set_firebase_alerts(hass, entry, True)
     await hass.async_block_till_done()
     psid = entry.data["fcm_psid"]
     device = dr.async_get(hass).async_get(cloud_appliance.device_id)
@@ -1211,9 +1193,7 @@ async def test_a_failed_setup_clears_the_alerts_repair(
     hass, cloud_appliance, alerts, push_clients, error, state
 ):
     entry = cloud_appliance.entry
-    hass.config_entries.async_update_entry(
-        entry, options={**entry.options, "firebase_alerts": True}
-    )
+    set_firebase_alerts(hass, entry, True)
     await hass.async_block_till_done()
     async_report_firebase_alerts(hass, entry, "Home Assistant could not stay connected to Firebase")
     cloud_appliance.client.appliances.side_effect = error
