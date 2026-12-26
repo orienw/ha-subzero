@@ -1035,6 +1035,7 @@ async def test_a_listener_that_never_connects_raises_a_repair(
 
 
 @fridge
+@pytest.mark.freeze_time(tick=True)
 async def test_a_login_that_is_never_answered_is_restarted_and_raises_a_repair(
     hass, freezer, cloud_appliance, alerts, monkeypatch
 ):
@@ -1046,20 +1047,22 @@ async def test_a_login_that_is_never_answered_is_restarted_and_raises_a_repair(
         }
     )
     connections = []
+    drained = asyncio.Event()
 
     async def connect(host, port, ssl_context):
-        connections.append(MagicMock(drain=AsyncMock(), wait_closed=AsyncMock()))
+        connections.append(
+            MagicMock(drain=AsyncMock(side_effect=drained.set), wait_closed=AsyncMock())
+        )
         return asyncio.StreamReader(), connections[-1]
 
     monkeypatch.setattr(PushClient, "_open_connection", staticmethod(connect))
     monkeypatch.setattr(PushClient, "checkin_or_register", AsyncMock(return_value="test-token"))
 
     async def wait_for_login(count):
-        for _ in range(100_000):
-            if len(connections) == count and connections[-1].write.called:
-                break
-            await asyncio.sleep(0)
+        await asyncio.wait_for(drained.wait(), 5)
+        drained.clear()
         assert len(connections) == count
+        connections[-1].write.assert_called_once()
         await hass.async_block_till_done()
 
     alerts.start()
