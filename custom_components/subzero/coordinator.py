@@ -791,13 +791,25 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
             validate_control_properties(
                 self.data, self.device.get("temperature_unit"), {key: value}, pending
             )
+        # A timer restarted for the same length already matches, so only a new end or a
+        # status read shows that it restarted.
+        restart = matched and key in KITCHEN_TIMERS and value > 0
+        end_key = f"{KITCHEN_TIMERS[key]}_end_time" if restart else None
+        previous_end = self.data[end_key] if end_key else None
         confirmed = asyncio.Event()
         acknowledged = False
 
         @callback
-        def confirm() -> None:
-            if self.last_update_success and control_matches(
-                self.data, key, value, requested_at, self.clock_zone
+        def confirm(*, read: bool = False) -> None:
+            if (
+                self.last_update_success
+                and control_matches(self.data, key, value, requested_at, self.clock_zone)
+                and (
+                    read
+                    or end_key is None
+                    or dt_util.as_utc(appliance_datetime(self.data[end_key], self.clock_zone))
+                    != dt_util.as_utc(appliance_datetime(previous_end, self.clock_zone))
+                )
             ):
                 confirmed.set()
             else:
@@ -825,11 +837,11 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
                         await asyncio.wait_for(confirmed.wait(), CONTROL_PUSH_TIMEOUT)
             except TimeoutError:
                 pass
-            if matched and not acknowledged:
+            if matched and not acknowledged and (end_key is None or not confirmed.is_set()):
                 # A value that already matched cannot confirm a write that
                 # failed or went unanswered.
                 return None, command_error
-            if matched:
+            if matched and end_key is None:
                 await self._async_confirm_command_generation()
             if not confirmed.is_set():
                 # A status read cancelled by the deadline would leave the
@@ -842,7 +854,7 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
                         return requested_at, command_error
                     raise _unconfirmed(command_error) from command_error or error
                 self._command_generation = self._push.epoch
-                confirm()
+                confirm(read=True)
             return (requested_at if confirmed.is_set() else None), command_error
         finally:
             remove_listener()

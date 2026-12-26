@@ -22,6 +22,7 @@ from custom_components.subzero.api import (
     Appliance,
     ApplianceFault,
     ApplianceOffline,
+    RateLimited,
     StateUpdate,
     token_state,
 )
@@ -168,7 +169,10 @@ async def appliances(hass, tokens, request, unit_system):
         for event in setup_channel_events(hass, device_ids):
             yield event
         while True:
-            yield await updates.get()
+            event = await updates.get()
+            if isinstance(event, Exception):
+                raise event
+            yield event
 
     async def write(device_id, key, value):
         if not behavior["accept"]:
@@ -1575,6 +1579,125 @@ async def test_timer_restarts_are_confirmed(hass, appliances, push):
             },
         )
     assert appliances.client.set_property.await_count == 3
+
+
+@pytest.mark.parametrize("outcome", ["restarted", "unchanged", "stopped"])
+async def test_unrelated_update_does_not_confirm_a_timer_restart(hass, appliances, outcome):
+    entity_id = "number.oven_kitchen_timer_1_duration"
+    data = {"entity_id": entity_id, "value": 15}
+    await hass.services.async_call("number", "set_value", data, blocking=True)
+    original = appliances.client.set_property.side_effect
+    appliances.client.state.reset_mock()
+
+    async def write(device_id, key, value):
+        if outcome == "restarted":
+            await original(device_id, key, value)
+            return
+        if outcome == "stopped":
+            appliances.states["oven"].update(
+                kitchen_timer_active=False,
+                kitchen_timer_start_time=None,
+                kitchen_timer_end_time=None,
+            )
+        await appliances.update("oven", {"cav_light_on": True})
+
+    appliances.client.set_property.side_effect = write
+    if outcome == "stopped":
+        with pytest.raises(HomeAssistantError, match="did not confirm"):
+            await hass.services.async_call("number", "set_value", data, blocking=True)
+        assert hass.states.get(entity_id).state != "15"
+    else:
+        await hass.services.async_call("number", "set_value", data, blocking=True)
+        assert appliances.client.state.await_count == (outcome == "unchanged")
+        assert hass.states.get(entity_id).state == "15"
+
+
+async def test_timer_end_in_another_format_does_not_confirm_a_restart(hass, freezer, appliances):
+    # In the hour that repeats when clocks fall back, Python never finds a local time
+    # equal to the same moment in another zone.
+    await hass.config.async_set_time_zone("America/Los_Angeles")
+    freezer.move_to("2026-11-01T08:00:00+00:00")
+    coordinator = appliances.entry.runtime_data.coordinators["oven"]
+    await appliances.update(
+        "oven", {"kitchen_timer_active": True, "kitchen_timer_end_time": "2026-11-01T01:15:00"}
+    )
+    appliances.client.state.reset_mock()
+
+    written = asyncio.Event()
+
+    async def write(*_):
+        await appliances.update("oven", {"kitchen_timer_end_time": "2026-11-01T08:15:00+00:00"})
+        written.set()
+
+    appliances.client.set_property.side_effect = write
+    command = asyncio.create_task(coordinator.async_set_properties({"kitchen_timer_duration": 15}))
+    await asyncio.wait_for(written.wait(), 1)
+    # The write waits out its push confirmation before reading.
+    freezer.tick(1)
+    await command
+    assert appliances.client.state.await_count == 1
+
+
+@pytest.mark.parametrize("failure", ["rate_limited", "disconnected"])
+async def test_failed_read_does_not_confirm_a_timer_restart(hass, appliances, failure):
+    coordinator = appliances.entry.runtime_data.coordinators["oven"]
+    await coordinator.async_set_properties({"kitchen_timer_duration": 15})
+    client = appliances.client
+    client.set_property.reset_mock(side_effect=True)
+
+    async def read(device_id):
+        if failure == "rate_limited":
+            raise RateLimited(300)
+        await appliances.updates.put(ApiError("Stream disconnected"))
+        await hass.async_block_till_done()
+        return {**appliances.states[device_id], "kitchen_timer_active": False}
+
+    client.state.side_effect = read
+    with pytest.raises(HomeAssistantError, match="did not confirm"):
+        await coordinator.async_set_properties({"kitchen_timer_duration": 15})
+    client.set_property.assert_awaited_once_with("oven", "kitchen_timer_duration", 15)
+
+
+@pytest.mark.parametrize("problem", ["disconnected", "rejected"])
+async def test_new_timer_end_confirms_a_restart_without_a_read(hass, appliances, problem):
+    data = {"entity_id": "number.oven_kitchen_timer_1_duration", "value": 15}
+    await hass.services.async_call("number", "set_value", data, blocking=True)
+    client = appliances.client
+    original = client.set_property.side_effect
+    client.set_property.reset_mock()
+    client.state.reset_mock()
+
+    async def write(device_id, key, value):
+        await original(device_id, key, value)
+        await hass.async_block_till_done()
+        if problem == "rejected":
+            raise ApiError("Sub-Zero returned HTTP 503.")
+        await appliances.updates.put(ApiError("Stream disconnected"))
+        await hass.async_block_till_done()
+
+    client.set_property.side_effect = write
+    client.state.side_effect = ApiError("Status read failed.")
+    await hass.services.async_call("number", "set_value", data, blocking=True)
+    client.set_property.assert_awaited_once_with("oven", "kitchen_timer_duration", 15)
+    client.state.assert_not_awaited()
+
+
+async def test_one_read_confirms_a_timer_restart_after_a_disconnect(hass, appliances):
+    data = {"entity_id": "number.oven_kitchen_timer_1_duration", "value": 15}
+    await hass.services.async_call("number", "set_value", data, blocking=True)
+    client = appliances.client
+    client.set_property.reset_mock()
+    client.state.reset_mock()
+
+    async def write(*_):
+        await appliances.updates.put(ApiError("Stream disconnected"))
+        await hass.async_block_till_done()
+
+    client.set_property.side_effect = write
+    client.state.side_effect = [dict(appliances.states["oven"]), ApiError("Status read failed.")]
+    await hass.services.async_call("number", "set_value", data, blocking=True)
+    client.set_property.assert_awaited_once_with("oven", "kitchen_timer_duration", 15)
+    assert client.state.await_count == 1
 
 
 async def test_rejected_timer_write_is_not_confirmed_by_a_late_restart(hass, appliances):
