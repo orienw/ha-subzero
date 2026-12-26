@@ -87,9 +87,10 @@ async def test_startup_and_stale_history_never_fire(hass, cloud_appliance):
     assert hass.states.get("event.kitchen_appliance_event").state == "unknown"
     assert not event_changes(events)
     await cloud_appliance.update({"notifs": [record(2)]})
-    last = hass.states.get("event.kitchen_appliance_event").state
     await cloud_appliance.update({"notifs": [old]})
-    assert hass.states.get("event.kitchen_appliance_event").state == last
+    [event] = event_changes(events)
+    assert event.attributes["sequence"] == 2
+    assert hass.states.get("event.kitchen_appliance_event").state == event.state
 
 
 async def test_slow_appliance_clock_must_catch_up_to_startup_cutoff(hass, cloud_appliance, freezer):
@@ -162,22 +163,18 @@ async def test_unknown_codes_remain_numeric_and_metadata_is_filtered(hass, cloud
     assert "private_account" not in cloud_appliance.coordinator.data["notifs"][0]
 
 
-@pytest.mark.parametrize(
-    "payload",
-    [
-        None,
-        {},
-        [None],
-        [{"notif_seq": True, "notif_type": 201, "timestamp": "2026-09-21T00:00:00Z"}],
-        [{"notif_seq": 1, "notif_type": True, "timestamp": "2026-09-21T00:00:00Z"}],
-        [{"notif_seq": 1, "notif_type": 201, "timestamp": "not-a-date"}],
-    ],
-)
-async def test_malformed_event_history_is_ignored(hass, cloud_appliance, payload):
-    await cloud_appliance.update({"notifs": payload, "cav_light_on": True})
-    assert hass.states.get("event.kitchen_appliance_event").state == "unknown"
-    # The rest of the update still applies.
-    assert cloud_appliance.coordinator.data["cav_light_on"] is True
+async def test_malformed_event_history_is_ignored(hass, cloud_appliance):
+    # Use fresh timestamps so the startup cutoff cannot hide invalid sequences or codes.
+    invalid = [None, record(sequence=True), record(code=True), {**record(), "timestamp": "bad"}]
+    light = True
+    for payload in (None, {}, *([item] for item in invalid)):
+        await cloud_appliance.update({"notifs": payload, "cav_light_on": light})
+        assert hass.states.get("event.kitchen_appliance_event").state == "unknown", payload
+        assert cloud_appliance.coordinator.data["cav_light_on"] is light, payload
+        light = not light
+
+    await cloud_appliance.update({"notifs": [*invalid, record(2)]})
+    assert hass.states.get("event.kitchen_appliance_event").attributes["sequence"] == 2
 
 
 async def test_bounded_history_does_not_replay_evicted_events(hass, cloud_appliance):
@@ -231,6 +228,7 @@ async def test_out_of_order_events_and_equal_timestamps_remain_distinct(hass, cl
     assert [item.attributes["code"] for item in event_changes(events)] == [201, 205, 202]
 
 
+@pytest.mark.freeze_time("2037-11-01 08:00:00", tick=True)
 async def test_events_in_a_repeated_hour_are_identified_by_instant(hass, cloud_appliance):
     events = async_capture_events(hass, "state_changed")
     # Daylight saving ends that night in Home Assistant's zone, so 01:10 happens twice.
