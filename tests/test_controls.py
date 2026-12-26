@@ -21,8 +21,6 @@ from custom_components.subzero.const import DOMAIN
 from custom_components.subzero.controls import is_wine, supports_control, temperature_range
 from tests.common import MockConfigEntry, advance, setup_channel_events
 
-pytestmark = pytest.mark.usefixtures("enable_custom_integrations")
-
 all_appliances = pytest.mark.parametrize(
     "include_other_appliances", [True], ids=[pytest.HIDDEN_PARAM]
 )
@@ -34,7 +32,7 @@ def include_other_appliances():
 
 
 @pytest.fixture
-async def controls(hass, tokens, request, include_other_appliances):
+async def controls(hass, tokens, request, include_other_appliances, enable_custom_integrations):
     hass.config.units = US_CUSTOMARY_SYSTEM
     devices = {
         "test-fridge": {"name": "Kitchen", "temperature_unit": getattr(request, "param", "F")},

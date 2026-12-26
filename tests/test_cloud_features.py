@@ -29,6 +29,7 @@ from custom_components.subzero.api import (
 from custom_components.subzero.auth import InvalidAuth
 from custom_components.subzero.const import DOMAIN
 from custom_components.subzero.controls import clock_zone
+from custom_components.subzero.coordinator import SubZeroCoordinator
 from custom_components.subzero.diagnostics import (
     async_get_config_entry_diagnostics,
     async_get_device_diagnostics,
@@ -45,8 +46,6 @@ from tests.common import (
 )
 from tests.test_app_rules import DUAL_ZONE_WINE
 from tests.test_ice_maker import ICE_STATE
-
-pytestmark = pytest.mark.usefixtures("enable_custom_integrations")
 
 fridge_only = pytest.mark.parametrize("device", ["fridge"], ids=[pytest.HIDDEN_PARAM])
 oven_only = pytest.mark.parametrize("device", ["oven"], ids=[pytest.HIDDEN_PARAM])
@@ -65,10 +64,8 @@ def unit_system():
 
 
 @pytest.fixture
-async def appliances(hass, tokens, request, unit_system, device):
-    hass.config.units = unit_system
-    unit = getattr(request, "param", "F")
-    states = {
+def appliance_states():
+    return {
         "fridge": {
             "appliance_model": "BI-36U",
             "ref_set_temp": 38,
@@ -146,8 +143,27 @@ async def appliances(hass, tokens, request, unit_system, device):
             "delay_start_timer_end_time": None,
         },
     }
-    if device is not None:
-        states = {device: states[device]}
+
+
+@pytest.fixture
+async def coordinator(hass, device, appliance_states):
+    """Exercise command validation without loading the entity platforms."""
+    entry = MockConfigEntry(domain=DOMAIN)
+    client = SimpleNamespace(push_connected=True, set_property=AsyncMock())
+    coordinator = SubZeroCoordinator(
+        hass, entry, client, device, {"name": device.title(), "temperature_unit": "F"}
+    )
+    coordinator.apply_update(StateUpdate(appliance_states[device], full=True))
+    return coordinator
+
+
+@pytest.fixture
+async def appliances(
+    hass, tokens, request, unit_system, device, appliance_states, enable_custom_integrations
+):
+    hass.config.units = unit_system
+    unit = getattr(request, "param", "F")
+    states = appliance_states if device is None else {device: appliance_states[device]}
     entry = MockConfigEntry(
         domain=DOMAIN,
         version=2,
@@ -351,10 +367,11 @@ async def test_air_filter_reset_reports_errors(hass, appliances, error):
         assert flows[0]["context"]["source"] == "reauth"
 
 
-@pytest.mark.parametrize("command", ["set", "cancel", "reset"])
-async def test_offline_control_stops_after_one_request(appliances, command):
+@pytest.mark.parametrize(
+    "command,device", [("set", "fridge"), ("cancel", "dishwasher"), ("reset", "fridge")]
+)
+async def test_offline_control_stops_after_one_request(appliances, command, device):
     client = appliances.client
-    device = "dishwasher" if command == "cancel" else "fridge"
     coordinator = appliances.entry.runtime_data.coordinators[device]
     if command == "cancel":
         await appliances.update(device, {"wash_cycle_on": False, "wash_status": 7})
@@ -965,12 +982,12 @@ async def test_lower_oven_controls_leave_the_upper_oven_alone(hass, appliances):
     ],
 )
 async def test_oven_interlocks_apply_below_the_entity_layer(
-    appliances, properties, key, value, message
+    coordinator, properties, key, value, message
 ):
-    await appliances.update("oven", properties)
+    coordinator.apply_update(StateUpdate(properties, full=False))
     with pytest.raises(ServiceValidationError, match=message):
-        await appliances.entry.runtime_data.coordinators["oven"].async_set_properties({key: value})
-    appliances.client.set_property.assert_not_called()
+        await coordinator.async_set_properties({key: value})
+    coordinator.client.set_property.assert_not_called()
 
 
 @oven_only
@@ -1851,24 +1868,24 @@ def test_clock_zone_prefers_home_time_zone_when_offsets_match(hass):
 
 
 @pytest.mark.parametrize(
-    ("device", "key", "value"),
+    ("device", "key", "value", "message"),
     [
-        ("oven", "kitchen_timer_duration", -1),
-        ("oven", "kitchen_timer2_duration", 720),
-        ("oven", "kitchen_timer_duration", True),
-        ("fridge", "accent_light_level", 101),
-        ("fridge", "accent_light_level", -1),
-        ("dishwasher", "delay_start_timer_duration", 13),
-        ("dishwasher", "delay_start_timer_duration", 0.5),
-        ("dishwasher", "wash_cycle", 0),
-        ("dishwasher", "wash_cycle", 13),
-        ("dishwasher", "wash_cycle", True),
+        ("oven", "kitchen_timer_duration", -1, "timer duration"),
+        ("oven", "kitchen_timer2_duration", 720, "timer duration"),
+        ("oven", "kitchen_timer_duration", True, "timer duration"),
+        ("fridge", "accent_light_level", 101, "appliance option"),
+        ("fridge", "accent_light_level", -1, "appliance option"),
+        ("dishwasher", "delay_start_timer_duration", 13, "range"),
+        ("dishwasher", "delay_start_timer_duration", 0.5, "range"),
+        ("dishwasher", "wash_cycle", 0, "dishwasher option"),
+        ("dishwasher", "wash_cycle", 13, "dishwasher option"),
+        ("dishwasher", "wash_cycle", True, "dishwasher option"),
     ],
 )
-async def test_invalid_new_control_values_never_reach_cloud(appliances, device, key, value):
-    with pytest.raises(ServiceValidationError):
-        await appliances.entry.runtime_data.coordinators[device].async_set_properties({key: value})
-    appliances.client.set_property.assert_not_called()
+async def test_invalid_new_control_values_never_reach_cloud(coordinator, key, value, message):
+    with pytest.raises(ServiceValidationError, match=message):
+        await coordinator.async_set_properties({key: value})
+    coordinator.client.set_property.assert_not_called()
 
 
 @dishwasher_only
@@ -2065,21 +2082,19 @@ async def test_dishwasher_modes_follow_capability_and_block_start_in_sabbath(has
 
 @dishwasher_only
 @pytest.mark.parametrize(
-    ("properties", "value"),
+    ("properties", "value", "message"),
     [
-        ({"mode": 0, "wash_status": 2}, 1),
-        ({"mode": None}, 0),
-        ({"mode": 0}, 3),
-        ({"mode": 0}, True),
+        ({"mode": 0, "wash_status": 2}, 1, "idle"),
+        ({"mode": None}, 0, "unknown"),
+        ({"mode": 0}, 3, "dishwasher option"),
+        ({"mode": 0}, True, "dishwasher option"),
     ],
 )
-async def test_invalid_dishwasher_mode_changes_do_not_send(appliances, properties, value):
-    await appliances.update("dishwasher", properties)
-    with pytest.raises(ServiceValidationError):
-        await appliances.entry.runtime_data.coordinators["dishwasher"].async_set_properties(
-            {"mode": value}
-        )
-    appliances.client.set_property.assert_not_awaited()
+async def test_invalid_dishwasher_mode_changes_do_not_send(coordinator, properties, value, message):
+    coordinator.apply_update(StateUpdate(properties, full=False))
+    with pytest.raises(ServiceValidationError, match=message):
+        await coordinator.async_set_properties({"mode": value})
+    coordinator.client.set_property.assert_not_called()
 
 
 @pytest.mark.parametrize("device", ["oven", "dishwasher"])
@@ -2970,13 +2985,11 @@ async def test_diagnostics_include_faults_without_identifiers(hass, appliances):
 
 @dishwasher_only
 @pytest.mark.parametrize("door", [True, 1, None])
-async def test_dishwasher_start_requires_a_closed_reported_door(appliances, door):
-    await appliances.update("dishwasher", {"remote_ready": True, "door_ajar": door})
+async def test_dishwasher_start_requires_a_closed_reported_door(coordinator, door):
+    coordinator.apply_update(StateUpdate({"remote_ready": True, "door_ajar": door}, full=False))
     with pytest.raises(ServiceValidationError, match="door"):
-        await appliances.entry.runtime_data.coordinators["dishwasher"].async_set_properties(
-            {"wash_cycle_on": True}
-        )
-    appliances.client.set_property.assert_not_called()
+        await coordinator.async_set_properties({"wash_cycle_on": True})
+    coordinator.client.set_property.assert_not_called()
 
 
 @oven_only
