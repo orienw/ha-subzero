@@ -37,6 +37,10 @@ class InvalidVerificationCode(InvalidAuth):
     """The sign-in service rejected the MFA verification code."""
 
 
+class PhoneUnreachable(LoginError):
+    """Sub-Zero could not reach the phone number on the account."""
+
+
 class MfaCallTimeout(LoginError):
     """The MFA verification was not completed in time or exhausted its retries."""
 
@@ -287,7 +291,7 @@ class SubZeroLogin:
                 self.mfa_attempts = 0
                 return
             if status == "448":
-                raise LoginError("The phone number on record with Sub-Zero is unreachable.")
+                raise PhoneUnreachable("The phone number on record with Sub-Zero is unreachable.")
             raise LoginError("Sub-Zero could not start phone verification.")
         except KeyError, TypeError, ValueError:
             raise LoginError("Sub-Zero returned an invalid MFA verification response.") from None
@@ -345,7 +349,9 @@ class SubZeroLogin:
                 if status == "449":
                     continue
                 if status == "448":
-                    raise MfaCallTimeout("The phone number on record with Sub-Zero is unreachable.")
+                    raise PhoneUnreachable(
+                        "The phone number on record with Sub-Zero is unreachable."
+                    )
                 raise LoginError("Sub-Zero could not complete phone call verification.")
             raise MfaCallTimeout("The verification phone call was not completed in time.")
         except KeyError, TypeError, ValueError:

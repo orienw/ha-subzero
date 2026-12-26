@@ -30,6 +30,7 @@ from .auth import (
     LoginError,
     LoginRateLimited,
     MfaCallTimeout,
+    PhoneUnreachable,
     SubZeroLogin,
 )
 from .const import CONF_FIREBASE_ALERTS, DOMAIN, STATUS_POLL_INTERVALS
@@ -292,6 +293,8 @@ class SubZeroConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 errors["base"] = "rate_limited"
             except InvalidAuth:
                 return await self._async_return_to_user("invalid_auth")
+            except PhoneUnreachable:
+                errors["base"] = "phone_unreachable"
             except LoginError, ApiError, aiohttp.ClientError, TimeoutError:
                 errors["base"] = "cannot_connect"
             else:
@@ -405,6 +408,9 @@ class SubZeroConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             self._mfa_tokens = task.result()
         except MfaCallTimeout:
             self._mfa_error = "mfa_call_failed"
+            return self.async_show_progress_done(next_step_id="mfa_challenge")
+        except PhoneUnreachable:
+            self._mfa_error = "phone_unreachable"
             return self.async_show_progress_done(next_step_id="mfa_challenge")
         except LoginRateLimited, RateLimited:
             self._mfa_error = "rate_limited"

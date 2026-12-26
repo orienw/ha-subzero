@@ -41,6 +41,7 @@
       "invalid_mfa_code": "The verification code was not accepted. Check the code and try again, or leave the field blank and submit to go back and choose a verification method.",
       "mfa_code_expired": "The verification code expired or was rejected too many times. Choose a verification method to try again.",
       "mfa_call_failed": "The verification phone call did not complete. Choose a verification method to try again.",
+      "phone_unreachable": "Sub-Zero could not reach the phone number on your account. Try the other verification method, or update the number with Sub-Zero.",
       "cannot_connect": "Could not connect to Sub-Zero. Try again later.",
       "rate_limited": "Sub-Zero asked us to slow down. Wait before trying again.",
       "verification_required": "This account requires an additional verification step that this integration does not support.",

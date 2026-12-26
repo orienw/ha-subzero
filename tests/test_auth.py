@@ -250,6 +250,32 @@ async def test_rate_limited_sign_in_shows_the_wait_message(start_login_flow, log
     }
 
 
+@pytest.mark.parametrize(
+    ("method", "unreachable"),
+    [
+        ("onewaysms", {"verify_request_status": "448"}),
+        ("dialphone", {"verify_request_status": "448"}),
+        ("dialphone", {"call_poll_statuses": ["448"]}),
+    ],
+    ids=["text", "call", "call-poll"],
+)
+async def test_unreachable_phone_number_is_named(
+    hass, start_login_flow, login_server, method, unreachable
+):
+    login_server.update(failure="phonefactor", captcha_required=False, **unreachable)
+    flow_id = (await start_login_flow())["flow_id"]
+    result = await hass.config_entries.flow.async_configure(flow_id, {"method": method})
+    if result["step_id"] == "mfa_call":
+        await hass.async_block_till_done()
+        result = await hass.config_entries.flow.async_configure(flow_id)
+    assert result["step_id"] == "mfa_challenge"
+    assert result["errors"] == {"base": "phone_unreachable"}
+
+    login_server["verify_request_status"] = "200"
+    result = await hass.config_entries.flow.async_configure(flow_id, {"method": "onewaysms"})
+    assert result["step_id"] == "mfa_code"
+
+
 async def test_rate_limited_call_poll_shows_the_wait_message(hass, start_login_flow, login_server):
     login_server.update(failure="phonefactor", captcha_required=False, call_poll_statuses=[429])
     result = await start_login_flow()
