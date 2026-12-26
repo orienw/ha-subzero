@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import socket
 import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -14,6 +15,21 @@ from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
 from custom_components.subzero.api import Appliance, StateUpdate, token_state
 from custom_components.subzero.const import DOMAIN
 from tests.common import MockConfigEntry, setup_channel_events
+
+
+def pytest_sessionstart(session):
+    """Check that asyncio can wake its event loop before starting any workers."""
+    if session.config.option.collectonly:
+        return
+    try:
+        reader, writer = socket.socketpair()
+        with reader, writer:
+            writer.sendall(b"\0")
+    except PermissionError as err:
+        raise pytest.UsageError(
+            "Home Assistant tests need local socket writes for asyncio. "
+            "Rerun pytest with local socket access."
+        ) from err
 
 
 def make_tokens(user_id="test-owner", *, expires_in=3600, refresh_token="test-refresh"):
