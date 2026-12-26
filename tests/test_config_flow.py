@@ -301,12 +301,11 @@ async def test_mfa_phone_call_progress_and_timeout(hass, tokens, phone_sign_in):
 
 
 async def test_mfa_call_finish_reached_twice_shares_one_sign_in(hass, tokens, phone_sign_in):
+    looking_up = asyncio.Event()
     release = asyncio.Event()
-    lookups = 0
 
     async def slow_appliances(self):
-        nonlocal lookups
-        lookups += 1
+        looking_up.set()
         await release.wait()
         return APPLIANCES
 
@@ -319,7 +318,7 @@ async def test_mfa_call_finish_reached_twice_shares_one_sign_in(hass, tokens, ph
             "custom_components.subzero.api.SubZeroClient.appliances",
             autospec=True,
             side_effect=slow_appliances,
-        ),
+        ) as appliances,
     ):
         result = await hass.config_entries.flow.async_init(
             DOMAIN, context={"source": "user"}, data=CREDENTIALS
@@ -332,37 +331,32 @@ async def test_mfa_call_finish_reached_twice_shares_one_sign_in(hass, tokens, ph
         # The frontend and the call task's callback can both advance the flow to mfa_finish.
         first = asyncio.ensure_future(hass.config_entries.flow.async_configure(result["flow_id"]))
         second = asyncio.ensure_future(hass.config_entries.flow.async_configure(result["flow_id"]))
-        async with asyncio.timeout(5):
-            while not lookups:
-                await asyncio.sleep(0)
-        for _ in range(5):
-            await asyncio.sleep(0)
+        await asyncio.wait_for(looking_up.wait(), 5)
+        assert not first.done() and not second.done()
         release.set()
         results = await asyncio.gather(first, second)
     assert [result["step_id"] for result in results] == ["device", "device"]
-    assert lookups == 1
+    appliances.assert_awaited_once()
 
 
 async def test_overlapping_call_requests_each_start_a_poll(hass, phone_sign_in):
     first_request = asyncio.Event()
-    requests = 0
-    polls = 0
+    release = asyncio.Event()
+    second_poll = asyncio.Event()
 
     async def request_mfa(auth_type="onewaysms", captcha_code="", phone_id=None):
-        nonlocal requests
-        requests += 1
-        if requests == 1:
-            await first_request.wait()
-        elif requests > 3:
+        if phone_sign_in.await_count == 1:
+            first_request.set()
+            await release.wait()
+        elif phone_sign_in.await_count > 3:
             raise LoginRateLimited("Too many requests")
 
     async def poll_call(self):
-        nonlocal polls
-        polls += 1
-        if polls == 1:
+        if poll.await_count == 1:
             # Resumes the waiting request before Home Assistant's callback for this poll.
-            first_request.set()
+            release.set()
             raise MfaCallTimeout("Timed out")
+        second_poll.set()
         await asyncio.Event().wait()
 
     phone_sign_in.side_effect = request_mfa
@@ -370,7 +364,7 @@ async def test_overlapping_call_requests_each_start_a_poll(hass, phone_sign_in):
         "custom_components.subzero.config_flow.SubZeroLogin.poll_mfa_call",
         autospec=True,
         side_effect=poll_call,
-    ):
+    ) as poll:
         result = await hass.config_entries.flow.async_init(
             DOMAIN, context={"source": "user"}, data=CREDENTIALS
         )
@@ -378,17 +372,15 @@ async def test_overlapping_call_requests_each_start_a_poll(hass, phone_sign_in):
         waiting = asyncio.ensure_future(
             hass.config_entries.flow.async_configure(flow_id, {"method": "dialphone"})
         )
-        async with asyncio.timeout(5):
-            while not requests:
-                await asyncio.sleep(0)
+        await asyncio.wait_for(first_request.wait(), 5)
         result = await hass.config_entries.flow.async_configure(flow_id, {"method": "dialphone"})
         assert result["type"] is FlowResultType.SHOW_PROGRESS
         async with asyncio.timeout(5):
             result = await waiting
         assert result["type"] is FlowResultType.SHOW_PROGRESS
-        assert requests == 2
-        await asyncio.sleep(0)
-        assert polls == 2
+        assert phone_sign_in.await_count == 2
+        await asyncio.wait_for(second_poll.wait(), 5)
+        assert poll.await_count == 2
 
         hass.config_entries.flow.async_abort(flow_id)
         await hass.async_block_till_done()
