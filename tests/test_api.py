@@ -1165,8 +1165,12 @@ async def test_live_signalr_connection_stays_open_through_channel_reopens(
     allow_signalr_server(monkeypatch, origin)
     client = api.SubZeroClient(async_get_clientsession(hass), "test-key", make_tokens(user_id))
 
+    opened = asyncio.Event()
+
     async def reopen_after_a_ping():
         delay, reopen = await channel_reopen_waits.get()
+        # A channel that is still opening is not reopened.
+        await opened.wait()
         while not pings:
             await asyncio.sleep(0.01)
         reopen.set_result(None)
@@ -1178,6 +1182,8 @@ async def test_live_signalr_connection_stays_open_through_channel_reopens(
         async with asyncio.timeout(5):
             snapshots = []
             async for event in stream:
+                if isinstance(event[1], api.ChannelOpened):
+                    opened.set()
                 if isinstance(event[1], api.StateUpdate):
                     snapshots.append(event)
                 if len(snapshots) == 2:
