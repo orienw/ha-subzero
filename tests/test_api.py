@@ -283,6 +283,12 @@ def test_retry_after_http_date():
 
 
 @pytest.fixture
+async def client(tokens):
+    async with aiohttp.ClientSession() as session:
+        yield api.SubZeroClient(session, "test-key", tokens)
+
+
+@pytest.fixture
 async def api_server(aiohttp_server, monkeypatch, socket_enabled):
     behavior = {"requests": [], "status": 200, "refreshes": 0, "user_id": "test-owner"}
 
@@ -405,37 +411,33 @@ async def test_refresh_rejects_changed_account(api_server):
 @pytest.mark.parametrize("status", [401, 403])
 @pytest.mark.parametrize("reject_refreshed", [False, True])
 async def test_unauthorized_request_refreshes_then_retries_once(
-    api_server, tokens, status, reject_refreshed
+    api_server, client, status, reject_refreshed
 ):
     api_server.update(status=status, reject_refreshed=reject_refreshed)
-    async with aiohttp.ClientSession() as session:
-        client = api.SubZeroClient(session, "test-key", tokens)
-        if reject_refreshed:
-            # The sign-in was just renewed, so the refusal asks for no new one.
-            with pytest.raises(api.ApiError) as error:
-                await client.appliances()
-            assert error.value.status == status
-        else:
-            appliances = await client.appliances()
-            assert appliances == [api.Appliance("test-fridge", "Kitchen", "F")]
-            assert not hasattr(appliances[0], "pin")
+    if reject_refreshed:
+        # The sign-in was just renewed, so the refusal asks for no new one.
+        with pytest.raises(api.ApiError) as error:
+            await client.appliances()
+        assert error.value.status == status
+    else:
+        appliances = await client.appliances()
+        assert appliances == [api.Appliance("test-fridge", "Kitchen", "F")]
+        assert not hasattr(appliances[0], "pin")
     assert api_server["refreshes"] == 1
     assert len(api_server["requests"]) == 2
     assert api_server["requests"][0] != api_server["requests"][1]
 
 
-async def test_a_request_refused_after_a_renewal_does_not_renew_again(api_server, tokens):
+async def test_a_request_refused_after_a_renewal_does_not_renew_again(api_server, client):
     api_server.update(status=403, reject_refreshed=True)
-    async with aiohttp.ClientSession() as session:
-        client = api.SubZeroClient(session, "test-key", tokens)
-        for _ in range(2):
-            with pytest.raises(api.ApiError):
-                await client.appliances()
-        assert api_server["refreshes"] == 1
-        assert len(api_server["requests"]) == 3
-        client._refreshed_at -= api.REFUSED_RENEWAL_INTERVAL
+    for _ in range(2):
         with pytest.raises(api.ApiError):
             await client.appliances()
+    assert api_server["refreshes"] == 1
+    assert len(api_server["requests"]) == 3
+    client._refreshed_at -= api.REFUSED_RENEWAL_INTERVAL
+    with pytest.raises(api.ApiError):
+        await client.appliances()
     assert api_server["refreshes"] == 2
 
 
@@ -481,15 +483,14 @@ def test_invalid_access_tokens_report_authentication_failure(tokens, access):
 @pytest.mark.parametrize(
     "device", [None, {}, {"id": None}, {"id": 123}, {"id": ""}, {"id": "test", "name": 123}]
 )
-async def test_invalid_appliance_list_reports_connection_failure(api_server, tokens, device):
+async def test_invalid_appliance_list_reports_connection_failure(api_server, client, device):
     api_server["response"] = {"devices": [device]}
-    async with aiohttp.ClientSession() as session:
-        with pytest.raises(api.ApiError, match="invalid appliance list"):
-            await api.SubZeroClient(session, "test-key", tokens).appliances()
+    with pytest.raises(api.ApiError, match="invalid appliance list"):
+        await client.appliances()
 
 
 @pytest.mark.parametrize("field", ["applianceId", "applianceType", "appliance_type"])
-async def test_appliance_list_identifies_hoods_by_type(api_server, tokens, field):
+async def test_appliance_list_identifies_hoods_by_type(api_server, client, field):
     api_server["response"] = {
         "devices": [
             {"id": "one", "name": "Kitchen", field: "33.23.1.1"},
@@ -499,19 +500,17 @@ async def test_appliance_list_identifies_hoods_by_type(api_server, tokens, field
             {"id": "five", field: "unknown"},
         ]
     }
-    async with aiohttp.ClientSession() as session:
-        appliances = await api.SubZeroClient(session, "test-key", tokens).appliances()
+    appliances = await client.appliances()
     assert [appliance.id for appliance in appliances if appliance.is_hood] == ["one", "two"]
 
 
-async def test_appliance_list_account_mismatch_is_logged(api_server, tokens, caplog):
+async def test_appliance_list_account_mismatch_is_logged(api_server, client, caplog):
     caplog.set_level(logging.DEBUG, logger="custom_components.subzero.api")
     api_server["response"] = {
         "devices": [{"id": "test-fridge", "name": "Kitchen"}],
         "mySubZeroUniqueUserId": "legacy-owner",
     }
-    async with aiohttp.ClientSession() as session:
-        appliances = await api.SubZeroClient(session, "test-key", tokens).appliances()
+    appliances = await client.appliances()
     assert appliances == [api.Appliance("test-fridge", "Kitchen", None)]
     assert "different account id" in caplog.text
     assert "legacy-owner" not in caplog.text
@@ -528,14 +527,12 @@ async def test_requests_override_shared_home_assistant_headers(hass, api_server,
     assert dict(session.headers) == original_headers
 
 
-async def test_rate_limit_blocks_followup_requests(api_server, tokens):
+async def test_rate_limit_blocks_followup_requests(api_server, client):
     api_server["status"] = 429
-    async with aiohttp.ClientSession() as session:
-        client = api.SubZeroClient(session, "test-key", tokens)
-        for _ in range(3):
-            with pytest.raises(api.RateLimited) as error:
-                await client.appliances()
-            assert 298 <= error.value.retry_after <= 300
+    for _ in range(3):
+        with pytest.raises(api.RateLimited) as error:
+            await client.appliances()
+        assert 298 <= error.value.retry_after <= 300
     assert len(api_server["requests"]) == 1
     assert api_server["refreshes"] == 0
 
@@ -550,7 +547,7 @@ async def test_rate_limit_blocks_followup_requests(api_server, tokens):
     ],
 )
 async def test_only_a_full_signalr_service_is_tried_again_soon(
-    aiohttp_server, monkeypatch, socket_enabled, tokens, server, body, headers, full
+    aiohttp_server, monkeypatch, socket_enabled, client, server, body, headers, full
 ):
     async def refuse(request):
         return web.Response(status=429, text=body, headers=headers)
@@ -566,30 +563,28 @@ async def test_only_a_full_signalr_service_is_tried_again_soon(
     servers = {name: await aiohttp_server(app) for name, app in apps.items()}
     origins = {name: URL(str(item.make_url("/")).rstrip("/")) for name, item in servers.items()}
     allow_signalr_server(monkeypatch, origins["signalr"])
-    async with aiohttp.ClientSession() as session:
-        client = api.SubZeroClient(session, "test-key", tokens)
-        with pytest.raises(api.RateLimited) as error:
-            await client._json("POST", origins[server] / "refused")
-        assert isinstance(error.value, api.ConnectionLimitReached) is full
-        record = client.rate_limits[-1]
-        assert record.pop("time")
-        assert record == {
-            "server": origins[server].host,
-            "api": "refused",
-            "wait_seconds": round(error.value.retry_after),
-            "retry_after_sent": bool(headers),
-            "service_full": full,
-        }
-        if full:
-            assert 120 <= error.value.retry_after <= 240
-            assert "no free connections" in str(error.value)
-        else:
-            assert error.value.retry_after == (30 if headers else 600)
-        # Only the server that refused waits.
-        with pytest.raises(api.RateLimited):
-            await client._json("POST", origins[server] / "accepted")
-        other = "api" if server == "signalr" else "signalr"
-        assert await client._json("POST", origins[other] / "accepted") == {}
+    with pytest.raises(api.RateLimited) as error:
+        await client._json("POST", origins[server] / "refused")
+    assert isinstance(error.value, api.ConnectionLimitReached) is full
+    record = client.rate_limits[-1]
+    assert record.pop("time")
+    assert record == {
+        "server": origins[server].host,
+        "api": "refused",
+        "wait_seconds": round(error.value.retry_after),
+        "retry_after_sent": bool(headers),
+        "service_full": full,
+    }
+    if full:
+        assert 120 <= error.value.retry_after <= 240
+        assert "no free connections" in str(error.value)
+    else:
+        assert error.value.retry_after == (30 if headers else 600)
+    # Only the server that refused waits.
+    with pytest.raises(api.RateLimited):
+        await client._json("POST", origins[server] / "accepted")
+    other = "api" if server == "signalr" else "signalr"
+    assert await client._json("POST", origins[other] / "accepted") == {}
 
 
 @pytest.mark.parametrize(
@@ -739,7 +734,7 @@ async def test_single_signalr_connection_routes_multiple_appliances(
 
 
 @pytest.mark.parametrize("error", [None, InvalidAuth("Expired"), api.RateLimited(300)])
-async def test_stream_surfaces_channel_errors_without_leaking_tasks(tokens, error):
+async def test_stream_surfaces_channel_errors_without_leaking_tasks(notification_socket, error):
     opening = asyncio.Event()
     receiving = asyncio.Event()
     channel_cancelled = asyncio.Event()
@@ -774,21 +769,8 @@ async def test_stream_surfaces_channel_errors_without_leaking_tasks(tokens, erro
         if error is not None:
             raise error
 
-    socket = AsyncMock()
+    client, socket, session = notification_socket
     socket.receive.side_effect = receive
-    # aiohttp's exception() is synchronous; the disconnect log reads it.
-    socket.exception = MagicMock(return_value=None)
-    socket.close_code = None
-    session = MagicMock()
-    session.ws_connect.return_value.__aenter__.return_value = socket
-    client = api.SubZeroClient(session, "test-key", tokens)
-    client._request = AsyncMock(
-        return_value={
-            "url": "https://test.service.signalr.net/client/",
-            "accessToken": "test-signalr",
-        }
-    )
-    client._json = AsyncMock(return_value={"connectionToken": "test-connection"})
     client.open_channel = open_channel
     stream = client.watch(["test-fridge"])
     try:
@@ -827,7 +809,7 @@ async def test_stream_surfaces_channel_errors_without_leaking_tasks(tokens, erro
 
 
 async def test_a_rate_limited_channel_keeps_the_connection_for_the_others(
-    aiohttp_server, monkeypatch, socket_enabled, tokens
+    aiohttp_server, monkeypatch, socket_enabled, client
 ):
     sockets = []
     opened = []
@@ -872,23 +854,22 @@ async def test_a_rate_limited_channel_keeps_the_connection_for_the_others(
     monkeypatch.setattr(api, "RECONNECT_DELAY", 0.01)
     monkeypatch.setattr(api, "PING_INTERVAL", 0.05)
     monkeypatch.setattr(api.random, "uniform", lambda _low, _high: 0)
-    async with aiohttp.ClientSession() as session:
-        stream = api.SubZeroClient(session, "test-key", tokens).watch(["test-fridge", "test-oven"])
-        try:
-            events = []
-            async with asyncio.timeout(3):
-                while not any(isinstance(event, api.RateLimited) for _, event in events):
-                    events.append(await anext(stream))
-            assert events[-1][0] == "test-oven" and isinstance(events[-1][1], api.RateLimited)
-            async with asyncio.timeout(3):
-                while events[-1] != ("test-oven", api.ChannelOpened()):
-                    events.append(await anext(stream))
+    stream = client.watch(["test-fridge", "test-oven"])
+    try:
+        events = []
+        async with asyncio.timeout(3):
+            while not any(isinstance(event, api.RateLimited) for _, event in events):
                 events.append(await anext(stream))
-            assert events[-1] == ("test-oven", api.StateUpdate({"appliance_model": "ANY"}, True))
-            assert len(sockets) == 1 and not sockets[0].closed
-            assert opened == ["test-fridge", "test-oven", "test-oven"]
-        finally:
-            await stream.aclose()
+        assert events[-1][0] == "test-oven" and isinstance(events[-1][1], api.RateLimited)
+        async with asyncio.timeout(3):
+            while events[-1] != ("test-oven", api.ChannelOpened()):
+                events.append(await anext(stream))
+            events.append(await anext(stream))
+        assert events[-1] == ("test-oven", api.StateUpdate({"appliance_model": "ANY"}, True))
+        assert len(sockets) == 1 and not sockets[0].closed
+        assert opened == ["test-fridge", "test-oven", "test-oven"]
+    finally:
+        await stream.aclose()
 
 
 @pytest.fixture
@@ -932,25 +913,22 @@ async def control_server(aiohttp_server, monkeypatch, socket_enabled, tokens):
         {"pload": {"status": 1, "pload": {"status": 0}}},
     ],
 )
-async def test_rejected_channel_opening_is_an_error(hass, control_server, tokens, response):
+async def test_rejected_channel_opening_is_an_error(control_server, client, response):
     control_server["response"] = response
-    client = api.SubZeroClient(async_get_clientsession(hass), "test-key", tokens)
     with pytest.raises(api.ApiError, match="rejected opening"):
         await client.open_channel("test-fridge")
     assert control_server["requests"][0]["pload"] == {"cmd": "open_cloud_async"}
 
 
 @pytest.mark.parametrize("response", ["OK", {}, {"status": 0, "resp": {}}])
-async def test_accepted_channel_opening_returns_quietly(hass, control_server, tokens, response):
+async def test_accepted_channel_opening_returns_quietly(control_server, client, response):
     control_server["response"] = response
-    client = api.SubZeroClient(async_get_clientsession(hass), "test-key", tokens)
     await client.open_channel("test-fridge")
 
 
 @pytest.mark.parametrize("status", [200, 500])
-async def test_invalid_command_encoding_is_an_api_error(hass, control_server, tokens, status):
+async def test_invalid_command_encoding_is_an_api_error(control_server, client, status):
     control_server.update(status=status, response=b"\xff\xfe")
-    client = api.SubZeroClient(async_get_clientsession(hass), "test-key", tokens)
     with pytest.raises(api.ApiError):
         await client.open_channel("test-fridge")
     assert len(control_server["requests"]) == 1
@@ -985,43 +963,35 @@ async def test_control_writes_use_the_authenticated_app_envelope(hass, control_s
         ("ref_set_temp", float("nan")),
     ],
 )
-async def test_invalid_control_fields_never_send_a_request(control_server, tokens, key, value):
-    async with aiohttp.ClientSession() as session:
-        client = api.SubZeroClient(session, "test-key", tokens)
-        with pytest.raises(ValueError):
-            await client.set_property("test-fridge", key, value)
+async def test_invalid_control_fields_never_send_a_request(control_server, client, key, value):
+    with pytest.raises(ValueError):
+        await client.set_property("test-fridge", key, value)
     assert not control_server["requests"]
 
 
 @pytest.mark.parametrize(
     "response", [{"status": 1}, {"status": False}, {"error": "private detail"}]
 )
-async def test_rejection_inside_http_200_is_an_error(control_server, tokens, response):
+async def test_rejection_inside_http_200_is_an_error(control_server, client, response):
     control_server["response"] = response
-    async with aiohttp.ClientSession() as session:
-        client = api.SubZeroClient(session, "test-key", tokens)
-        with pytest.raises(api.ApiError, match="rejected the setting") as error:
-            await client.set_property("test-fridge", "air_filter_on", False)
+    with pytest.raises(api.ApiError, match="rejected the setting") as error:
+        await client.set_property("test-fridge", "air_filter_on", False)
     assert "private detail" not in str(error.value)
     assert len(control_server["requests"]) == 1
 
 
-async def test_control_rate_limit_blocks_subsequent_commands(control_server, tokens):
+async def test_control_rate_limit_blocks_subsequent_commands(control_server, client):
     control_server["status"] = 429
-    async with aiohttp.ClientSession() as session:
-        client = api.SubZeroClient(session, "test-key", tokens)
-        for _ in range(2):
-            with pytest.raises(api.RateLimited):
-                await client.set_property("test-fridge", "air_filter_on", False)
+    for _ in range(2):
+        with pytest.raises(api.RateLimited):
+            await client.set_property("test-fridge", "air_filter_on", False)
     assert len(control_server["requests"]) == 1
 
 
-async def test_failed_control_request_is_not_automatically_retried(control_server, tokens):
+async def test_failed_control_request_is_not_automatically_retried(control_server, client):
     control_server["status"] = 503
-    async with aiohttp.ClientSession() as session:
-        client = api.SubZeroClient(session, "test-key", tokens)
-        with pytest.raises(api.ApiError):
-            await client.set_property("test-fridge", "air_filter_on", False)
+    with pytest.raises(api.ApiError):
+        await client.set_property("test-fridge", "air_filter_on", False)
     assert len(control_server["requests"]) == 1
 
 
@@ -1051,11 +1021,9 @@ def test_every_supported_control_passes_the_write_allowlist(appliance_type):
         (500, {"Message": "OK"}),
     ],
 )
-async def test_bare_acknowledgements_complete_the_write(control_server, tokens, status, body):
+async def test_bare_acknowledgements_complete_the_write(control_server, client, status, body):
     control_server.update(status=status, response=body)
-    async with aiohttp.ClientSession() as session:
-        client = api.SubZeroClient(session, "test-key", tokens)
-        await client.set_property("test-fridge", "cav_light_on", True)
+    await client.set_property("test-fridge", "cav_light_on", True)
     assert len(control_server["requests"]) == 1
 
 
@@ -1069,38 +1037,32 @@ async def test_bare_acknowledgements_complete_the_write(control_server, tokens, 
         {"resp": None},
     ],
 )
-async def test_nested_cloud_command_errors_are_not_accepted(control_server, tokens, body):
+async def test_nested_cloud_command_errors_are_not_accepted(control_server, client, body):
     control_server["response"] = body
-    async with aiohttp.ClientSession() as session:
-        with pytest.raises(api.ApiError):
-            await api.SubZeroClient(session, "test-key", tokens).set_property(
-                "test-fridge", "cav_light_on", True
-            )
+    with pytest.raises(api.ApiError):
+        await client.set_property("test-fridge", "cav_light_on", True)
     assert len(control_server["requests"]) == 1
 
 
 @pytest.mark.parametrize("wrapped", [False, True])
-async def test_cloud_status_accepts_both_snapshot_shapes(control_server, tokens, wrapped):
+async def test_cloud_status_accepts_both_snapshot_shapes(control_server, client, wrapped):
     data = {"appliance_model": "DW2450WS", "wash_cycle": 2, "wash_status": 0}
     control_server["response"] = {"status": 0, "resp": data} if wrapped else data
-    async with aiohttp.ClientSession() as session:
-        client = api.SubZeroClient(session, "test-key", tokens)
-        assert await client.state("test-fridge") == data
+    assert await client.state("test-fridge") == data
     assert len(control_server["requests"]) == 1
 
 
-async def test_rejected_status_cannot_be_hidden_by_snapshot(control_server, tokens):
+async def test_rejected_status_cannot_be_hidden_by_snapshot(control_server, client):
     control_server["response"] = {"resp": {"status": 1, "appliance_model": "ANY-MODEL"}}
-    async with aiohttp.ClientSession() as session:
-        with pytest.raises(api.ApiError, match="rejected the status request"):
-            await api.SubZeroClient(session, "test-key", tokens).state("test-fridge")
+    with pytest.raises(api.ApiError, match="rejected the status request"):
+        await client.state("test-fridge")
 
 
 @pytest.mark.parametrize("command", ["state", "open_channel", "set_property", "reset_air_filter"])
 @pytest.mark.parametrize("layers", [1, 2])
 @pytest.mark.parametrize("status", [0, None, 1])
 async def test_commands_handle_nested_appliance_responses(
-    control_server, tokens, command, layers, status
+    control_server, client, command, layers, status
 ):
     response = {"status": status}
     for _ in range(layers):
@@ -1108,57 +1070,48 @@ async def test_commands_handle_nested_appliance_responses(
     if command == "state":
         response["resp"] = {"appliance_model": "ANY-MODEL", "ref_door_ajar": True}
     control_server["response"] = response
-    async with aiohttp.ClientSession() as session:
-        client = api.SubZeroClient(session, "test-key", tokens)
-        args = (
-            ("test-fridge", "ice_maker_on", True) if command == "set_property" else ("test-fridge",)
-        )
-        if status == 1:
-            with pytest.raises(api.ApiError, match="rejected"):
-                await getattr(client, command)(*args)
-        else:
-            result = await getattr(client, command)(*args)
-            if command == "state":
-                assert result == {"appliance_model": "ANY-MODEL", "ref_door_ajar": True}
+    args = ("test-fridge", "ice_maker_on", True) if command == "set_property" else ("test-fridge",)
+    if status == 1:
+        with pytest.raises(api.ApiError, match="rejected"):
+            await getattr(client, command)(*args)
+    else:
+        result = await getattr(client, command)(*args)
+        if command == "state":
+            assert result == {"appliance_model": "ANY-MODEL", "ref_door_ajar": True}
 
 
-async def test_air_filter_reset_uses_a_command_without_params(control_server, tokens):
-    async with aiohttp.ClientSession() as session:
-        await api.SubZeroClient(session, "test-key", tokens).reset_air_filter("test-fridge")
+async def test_air_filter_reset_uses_a_command_without_params(control_server, client):
+    await client.reset_air_filter("test-fridge")
     assert control_server["requests"][0]["pload"] == {"cmd": "reset_air_filter"}
     assert set(control_server["requests"][0]) == {"req_id", "pload"}
 
 
 @pytest.mark.parametrize("response", [{"error": "failed"}, {"resp": {"status": 1}}])
-async def test_air_filter_reset_rejects_error_responses(control_server, tokens, response):
+async def test_air_filter_reset_rejects_error_responses(control_server, client, response):
     control_server["response"] = response
-    async with aiohttp.ClientSession() as session:
-        with pytest.raises(api.ApiError, match="rejected the air filter reset"):
-            await api.SubZeroClient(session, "test-key", tokens).reset_air_filter("test-fridge")
+    with pytest.raises(api.ApiError, match="rejected the air filter reset"):
+        await client.reset_air_filter("test-fridge")
 
 
 @pytest.mark.parametrize(("status", "ack"), [(200, "OK"), (500, {"Message": "OK"})])
-async def test_cloud_status_requires_a_snapshot_from_get(control_server, tokens, status, ack):
+async def test_cloud_status_requires_a_snapshot_from_get(control_server, client, status, ack):
     control_server.update(status=status, response=ack)
-    async with aiohttp.ClientSession() as session:
-        with pytest.raises(api.ApiError, match="did not return a status snapshot"):
-            await api.SubZeroClient(session, "test-key", tokens).state("test-fridge")
+    with pytest.raises(api.ApiError, match="did not return a status snapshot"):
+        await client.state("test-fridge")
     assert [request["pload"]["cmd"] for request in control_server["requests"]] == ["get"]
 
 
-async def test_http_500_without_ok_message_is_an_error(control_server, tokens):
+async def test_http_500_without_ok_message_is_an_error(control_server, client):
     control_server.update(status=500, response={"Message": "Device offline"})
-    async with aiohttp.ClientSession() as session:
-        with pytest.raises(api.ApiError, match="HTTP 500"):
-            await api.SubZeroClient(session, "test-key", tokens).state("test-fridge")
+    with pytest.raises(api.ApiError, match="HTTP 500"):
+        await client.state("test-fridge")
     assert len(control_server["requests"]) == 1
 
 
 @pytest.mark.parametrize("method", ["state", "open_channel"])
-async def test_offline_appliance_response(hass, control_server, tokens, method):
+async def test_offline_appliance_response(control_server, client, method):
     message = json.dumps({"errorCode": 404103, "message": "private-device"})
     control_server.update(status=404, response={"detail": json.dumps({"Message": message})})
-    client = api.SubZeroClient(async_get_clientsession(hass), "test-key", tokens)
     with pytest.raises(api.ApplianceOffline, match="offline") as caught:
         await getattr(client, method)("test-fridge")
     assert caught.value.status == 404
@@ -1169,9 +1122,8 @@ async def test_offline_appliance_response(hass, control_server, tokens, method):
     "response",
     ["Not found", {"detail": "invalid"}, {"detail": {"Message": {"errorCode": 404001}}}],
 )
-async def test_other_command_404s_keep_the_http_error(hass, control_server, tokens, response):
+async def test_other_command_404s_keep_the_http_error(control_server, client, response):
     control_server.update(status=404, response=response)
-    client = api.SubZeroClient(async_get_clientsession(hass), "test-key", tokens)
     with pytest.raises(api.ApiError, match="HTTP 404") as caught:
         await client.state("test-fridge")
     assert not isinstance(caught.value, api.ApplianceOffline)
@@ -1986,13 +1938,11 @@ async def test_nested_json_notifications_preserve_escaped_values(
 
 
 @pytest.mark.parametrize("quoted", [False, True])
-async def test_escaped_status_responses_preserve_values(control_server, tokens, quoted):
+async def test_escaped_status_responses_preserve_values(control_server, client, quoted):
     state = {"appliance_model": 'Model "A" \\ 雪', "ref_door_ajar": True}
     body = json.dumps(json.dumps({"status": 0, "resp": state}))
     control_server["response"] = body if quoted else body[1:-1]
-    async with aiohttp.ClientSession() as session:
-        client = api.SubZeroClient(session, "test-key", tokens)
-        assert await client.state("test-fridge") == state
+    assert await client.state("test-fridge") == state
 
 
 @pytest.mark.parametrize("body", ["{bad}", '{"broken":}', r'{"broken":"\q"}', '"unfinished'])
@@ -2358,7 +2308,7 @@ async def fault_server(aiohttp_server, monkeypatch, socket_enabled, tokens):
     return behavior
 
 
-async def test_fault_records_parse_active_flags_and_severity_defaults(fault_server, tokens):
+async def test_fault_records_parse_active_flags_and_severity_defaults(fault_server, client):
     created = "2026-03-01T12:00:00+00:00"
     fault_server["faults"]["body"] = [
         {
@@ -2387,10 +2337,7 @@ async def test_fault_records_parse_active_flags_and_severity_defaults(fault_serv
             "createdTime": created,
         },
     ]
-    async with aiohttp.ClientSession() as session:
-        records = await api.SubZeroClient(session, "test-key", tokens).appliance_faults(
-            "test-fridge"
-        )
+    records = await client.appliance_faults("test-fridge")
     assert records == [
         api.ApplianceFault("ICE01", 3, True, created, "Ice maker"),
         api.ApplianceFault("FAN02", 1, False, created, None),
@@ -2403,40 +2350,33 @@ async def test_fault_records_parse_active_flags_and_severity_defaults(fault_serv
 @pytest.mark.parametrize(
     "body", [{}, [{"fault": "ICE01", "createdTime": "2026-03-01T12:00:00+00:00"}]]
 )
-async def test_missing_fault_records_are_an_empty_list(fault_server, tokens, body):
+async def test_missing_fault_records_are_an_empty_list(fault_server, client, body):
     fault_server["faults"] = {"status": 404, "body": body}
-    async with aiohttp.ClientSession() as session:
-        client = api.SubZeroClient(session, "test-key", tokens)
-        assert await client.appliance_faults("test-fridge") == []
+    assert await client.appliance_faults("test-fridge") == []
 
 
-async def test_http_404_on_other_endpoints_keeps_the_status(fault_server, tokens):
-    async with aiohttp.ClientSession() as session:
-        with pytest.raises(api.ApiError) as error:
-            await api.SubZeroClient(session, "test-key", tokens).appliances()
+async def test_http_404_on_other_endpoints_keeps_the_status(fault_server, client):
+    with pytest.raises(api.ApiError) as error:
+        await client.appliances()
     assert str(error.value) == "Sub-Zero returned HTTP 404."
     assert error.value.status == 404
 
 
-async def test_a_null_reply_is_an_invalid_api_response(api_server, tokens):
+async def test_a_null_reply_is_an_invalid_api_response(api_server, client):
     api_server["response"] = None
-    async with aiohttp.ClientSession() as session:
-        with pytest.raises(api.ApiError, match="invalid API response"):
-            await api.SubZeroClient(session, "test-key", tokens).appliances()
+    with pytest.raises(api.ApiError, match="invalid API response"):
+        await client.appliances()
 
 
-async def test_an_unusable_command_reply_is_an_invalid_api_response(control_server, tokens):
+async def test_an_unusable_command_reply_is_an_invalid_api_response(control_server, client):
     control_server["response"] = "null"
-    async with aiohttp.ClientSession() as session:
-        with pytest.raises(api.ApiError, match="invalid API response"):
-            await api.SubZeroClient(session, "test-key", tokens).set_property(
-                "test-fridge", "cav_light_on", True
-            )
+    with pytest.raises(api.ApiError, match="invalid API response"):
+        await client.set_property("test-fridge", "cav_light_on", True)
 
 
 @pytest.mark.parametrize("status", [401, 403])
 async def test_a_refused_signalr_negotiate_is_a_connection_error(
-    aiohttp_server, monkeypatch, socket_enabled, tokens, status
+    aiohttp_server, monkeypatch, socket_enabled, client, status
 ):
     async def negotiate_user(request):
         return web.json_response({"url": origin + "/client/", "accessToken": "token"})
@@ -2451,41 +2391,34 @@ async def test_a_refused_signalr_negotiate_is_a_connection_error(
     origin = str(server.make_url("/")).rstrip("/")
     monkeypatch.setattr(api, "API_BASE", origin)
     allow_signalr_server(monkeypatch, origin)
-    async with aiohttp.ClientSession() as session:
-        client = api.SubZeroClient(session, "test-key", tokens)
-        with pytest.raises(api.ApiError) as error:
-            await client._connect()
+    with pytest.raises(api.ApiError) as error:
+        await client._connect()
     assert error.value.status == status
     assert [failure["error"] for failure in client.failed_connections] == ["ApiError"]
     assert client.failed_connections[0]["http_status"] == status
 
 
-async def test_dict_endpoints_reject_a_list_body(api_server, tokens):
+async def test_dict_endpoints_reject_a_list_body(api_server, client):
     api_server["response"] = [{"id": "test-fridge"}]
-    async with aiohttp.ClientSession() as session:
-        with pytest.raises(api.ApiError, match="invalid API response"):
-            await api.SubZeroClient(session, "test-key", tokens).appliances()
+    with pytest.raises(api.ApiError, match="invalid API response"):
+        await client.appliances()
 
 
 @pytest.mark.parametrize(("status", "body"), [(500, {}), (200, {})])
-async def test_invalid_fault_list_is_an_error(fault_server, tokens, status, body):
+async def test_invalid_fault_list_is_an_error(fault_server, client, status, body):
     fault_server["faults"] = {"status": status, "body": body}
-    async with aiohttp.ClientSession() as session:
-        with pytest.raises(api.ApiError):
-            await api.SubZeroClient(session, "test-key", tokens).appliance_faults("test-fridge")
+    with pytest.raises(api.ApiError):
+        await client.appliance_faults("test-fridge")
 
 
-async def test_fault_records_without_created_time_are_skipped(fault_server, tokens):
+async def test_fault_records_without_created_time_are_skipped(fault_server, client):
     created = "2026-03-01T12:00:00+00:00"
     fault_server["faults"]["body"] = [
         {"fault": "SKIP", "active": "true"},
         {"fault": "KEEP", "active": "true", "createdTime": created},
         {"fault": "ALSO_SKIP", "active": "true", "createdTime": None},
     ]
-    async with aiohttp.ClientSession() as session:
-        records = await api.SubZeroClient(session, "test-key", tokens).appliance_faults(
-            "test-fridge"
-        )
+    records = await client.appliance_faults("test-fridge")
     assert records == [api.ApplianceFault("KEEP", 1, True, created, None)]
 
 
@@ -2512,17 +2445,15 @@ async def test_fault_records_without_created_time_are_skipped(fault_server, toke
     ],
 )
 async def test_fault_metadata_uses_the_last_item_and_ignores_failures(
-    fault_server, tokens, status, body, expected
+    fault_server, client, status, body, expected
 ):
     fault_server["metadata"] = {"status": status, "body": body}
-    async with aiohttp.ClientSession() as session:
-        result = await api.SubZeroClient(session, "test-key", tokens).fault_metadata("ICE01", "nge")
+    result = await client.fault_metadata("ICE01", "nge")
     assert result == expected
     assert fault_server["requests"] == [{"code": "ICE01", "appliesTo": "nge"}]
 
 
-async def test_ice_delay_uses_one_batch_request(hass, control_server, tokens):
-    client = api.SubZeroClient(async_get_clientsession(hass), "test-key", tokens)
+async def test_ice_delay_uses_one_batch_request(control_server, client):
     await client.set_ice_delay("test-fridge", 7200, 1800, True)
     await client.set_ice_delay("test-fridge", 0)
     await client.set_ice_delay("test-fridge", 3600)
@@ -2536,10 +2467,9 @@ async def test_ice_delay_uses_one_batch_request(hass, control_server, tokens):
     ]
 
 
-async def test_exit_delay_returns_snapshot(hass, control_server, tokens):
+async def test_exit_delay_returns_snapshot(control_server, client):
     snapshot = {"appliance_model": "TEST-ICE", "delay_active": False, "delay_recurring": True}
     control_server["response"] = {"resp": snapshot}
-    client = api.SubZeroClient(async_get_clientsession(hass), "test-key", tokens)
     assert await client.exit_ice_delay("test-fridge") == snapshot
     assert control_server["requests"][0]["pload"] == {"cmd": "exit_delay"}
     control_server["response"] = {"resp": {"status": 1, **snapshot}}
@@ -2557,10 +2487,9 @@ async def test_exit_delay_returns_snapshot(hass, control_server, tokens):
     ],
 )
 async def test_exit_delay_accepts_acknowledgments_and_partial_state(
-    hass, control_server, tokens, response
+    control_server, client, response
 ):
     control_server["response"] = response
-    client = api.SubZeroClient(async_get_clientsession(hass), "test-key", tokens)
     await client.exit_ice_delay("test-fridge")
     assert control_server["requests"][0]["pload"] == {"cmd": "exit_delay"}
 
@@ -2569,9 +2498,8 @@ async def test_exit_delay_accepts_acknowledgments_and_partial_state(
     "response",
     [{"status": 1}, {"resp": {"status": 1}}, {"resp": {"pload": {"status": 1}}}],
 )
-async def test_exit_delay_keeps_explicit_rejections(hass, control_server, tokens, response):
+async def test_exit_delay_keeps_explicit_rejections(control_server, client, response):
     control_server["response"] = response
-    client = api.SubZeroClient(async_get_clientsession(hass), "test-key", tokens)
     with pytest.raises(api.ApiError, match="rejected ending"):
         await client.exit_ice_delay("test-fridge")
 
@@ -2580,53 +2508,48 @@ async def test_exit_delay_keeps_explicit_rejections(hass, control_server, tokens
     "duration,offset,repeat",
     [(True, 0, False), (60, 0, False), (3600, -1, False), (3600, 86400, False), (3600, 0, 1)],
 )
-async def test_invalid_ice_delay_never_sends(
-    hass, control_server, tokens, duration, offset, repeat
-):
-    client = api.SubZeroClient(async_get_clientsession(hass), "test-key", tokens)
+async def test_invalid_ice_delay_never_sends(control_server, client, duration, offset, repeat):
     with pytest.raises(ValueError):
         await client.set_ice_delay("test-fridge", duration, offset, repeat)
     assert not control_server["requests"]
 
 
-async def test_phone_alert_endpoints_accept_primitive_responses(
-    aiohttp_server, monkeypatch, socket_enabled, tokens
-):
-    requests = []
+@pytest.fixture
+async def alert_server(aiohttp_server, monkeypatch, socket_enabled):
+    behavior = {"requests": [], "response": None, "accepted": True}
 
     async def alerts(request):
-        body = await request.json() if request.method in {"POST", "PUT", "DELETE"} else None
-        requests.append((request.method, request.path, request.headers.get("uuid"), body))
-        if request.method == "GET" and "/registrations/" in request.path:
-            return web.json_response({"id": "registration-id"})
-        if request.method == "GET":
-            return web.json_response([{"valueType": "101"}, {"valueType": "102"}])
-        if request.method == "DELETE":
-            return web.json_response(True)
-        return web.json_response("registration-id")
+        body = await request.json() if request.can_read_body else None
+        uuid = request.headers.get("uuid")
+        behavior["requests"].append((request.method, request.path, uuid, body))
+        return web.json_response(behavior["response" if request.method == "GET" else "accepted"])
 
     app = web.Application()
     app.router.add_route("*", "/consumerapp/api/notification/{path:.*}", alerts)
     server = await aiohttp_server(app)
     monkeypatch.setattr(api, "API_BASE", str(server.make_url("/")).rstrip("/"))
-    async with aiohttp.ClientSession() as session:
-        client = api.SubZeroClient(session, "test-key", tokens)
-        assert await client.alert_registration("test-psid", "test-device") == {
-            "id": "registration-id"
-        }
-        await client.register_for_alerts(
-            {
-                "id": "registration-id",
-                "fcmToken": "test-token",
-                "deviceId": "test-device",
-                "psid": "test-psid",
-            },
-            update=False,
-        )
-        assert await client.alert_types("test-psid", "test-device") == {101, 102}
-        await client.subscribe_alerts("test-psid", "test-device", {101: "door_open"})
-        await client.unsubscribe_alerts("test-psid", "test-device", {101})
+    return behavior
 
+
+async def test_phone_alert_endpoints_accept_primitive_responses(alert_server, client):
+    alert_server.update(response={"id": "registration-id"}, accepted="registration-id")
+    assert await client.alert_registration("test-psid", "test-device") == {"id": "registration-id"}
+    await client.register_for_alerts(
+        {
+            "id": "registration-id",
+            "fcmToken": "test-token",
+            "deviceId": "test-device",
+            "psid": "test-psid",
+        },
+        update=False,
+    )
+    alert_server["response"] = [{"valueType": "101"}, {"valueType": "102"}]
+    assert await client.alert_types("test-psid", "test-device") == {101, 102}
+    await client.subscribe_alerts("test-psid", "test-device", {101: "door_open"})
+    alert_server["accepted"] = True
+    await client.unsubscribe_alerts("test-psid", "test-device", {101})
+
+    requests = alert_server["requests"]
     assert requests[0][:3] == (
         "GET",
         "/consumerapp/api/notification/registrations/devices/test-psid/appliances/test-device",
@@ -2662,74 +2585,34 @@ async def test_phone_alert_endpoints_accept_primitive_responses(
         ({"id": "registration-id"}, {"id": "registration-id"}),
     ],
 )
-async def test_alert_registration_reads_the_appliance_record(
-    aiohttp_server, monkeypatch, socket_enabled, tokens, body, expected
-):
-    async def lookup(request):
-        return web.json_response(body)
-
-    app = web.Application()
-    app.router.add_route("GET", "/consumerapp/api/notification/{path:.*}", lookup)
-    server = await aiohttp_server(app)
-    monkeypatch.setattr(api, "API_BASE", str(server.make_url("/")).rstrip("/"))
-    async with aiohttp.ClientSession() as session:
-        client = api.SubZeroClient(session, "test-key", tokens)
-        assert await client.alert_registration("test-psid", "test-device") == expected
+async def test_alert_registration_reads_the_appliance_record(alert_server, client, body, expected):
+    alert_server["response"] = body
+    assert await client.alert_registration("test-psid", "test-device") == expected
 
 
 @pytest.mark.parametrize(("subscribed", "deletes"), [([{"valueType": "101"}], 1), ([], 0)])
 async def test_unsubscribing_all_alerts_removes_only_current_ones(
-    aiohttp_server, monkeypatch, socket_enabled, tokens, subscribed, deletes
+    alert_server, client, subscribed, deletes
 ):
-    requests = []
-
-    async def alerts(request):
-        body = await request.json() if request.method == "DELETE" else None
-        requests.append((request.method, body))
-        return web.json_response(subscribed if request.method == "GET" else True)
-
-    app = web.Application()
-    app.router.add_route("*", "/consumerapp/api/notification/{path:.*}", alerts)
-    server = await aiohttp_server(app)
-    monkeypatch.setattr(api, "API_BASE", str(server.make_url("/")).rstrip("/"))
-    async with aiohttp.ClientSession() as session:
-        await api.SubZeroClient(session, "test-key", tokens).unsubscribe_all_alerts(
-            "test-psid", "test-device"
-        )
-    assert [method for method, _ in requests] == ["GET"] + ["DELETE"] * deletes
+    alert_server["response"] = subscribed
+    await client.unsubscribe_all_alerts("test-psid", "test-device")
+    requests = alert_server["requests"]
+    assert [method for method, *_ in requests] == ["GET"] + ["DELETE"] * deletes
     if deletes:
-        assert requests[1][1] == {"valueTypes": ["101"], "deviceId": "test-device"}
+        assert requests[1][3] == {"valueTypes": ["101"], "deviceId": "test-device"}
 
 
 @pytest.mark.parametrize("body", [None, {}, True, [{"valueType": "invalid"}]])
 async def test_invalid_alert_subscriptions_do_not_look_like_successful_cleanup(
-    aiohttp_server, monkeypatch, socket_enabled, tokens, body
+    alert_server, client, body
 ):
-    async def alerts(request):
-        assert request.method == "GET"
-        return web.json_response(body)
-
-    app = web.Application()
-    app.router.add_route("*", "/consumerapp/api/notification/{path:.*}", alerts)
-    server = await aiohttp_server(app)
-    monkeypatch.setattr(api, "API_BASE", str(server.make_url("/")).rstrip("/"))
-    async with aiohttp.ClientSession() as session:
-        client = api.SubZeroClient(session, "test-key", tokens)
-        with pytest.raises(api.ApiError, match="invalid alert subscriptions"):
-            await client.unsubscribe_all_alerts("own-psid", "test-device")
+    alert_server["response"] = body
+    with pytest.raises(api.ApiError, match="invalid alert subscriptions"):
+        await client.unsubscribe_all_alerts("own-psid", "test-device")
+    assert [r[0] for r in alert_server["requests"]] == ["GET"]
 
 
-async def test_a_declined_alert_change_is_an_error(
-    aiohttp_server, monkeypatch, socket_enabled, tokens
-):
-    async def alerts(request):
-        return web.json_response(False)
-
-    app = web.Application()
-    app.router.add_route("*", "/consumerapp/api/notification/{path:.*}", alerts)
-    server = await aiohttp_server(app)
-    monkeypatch.setattr(api, "API_BASE", str(server.make_url("/")).rstrip("/"))
-    async with aiohttp.ClientSession() as session:
-        client = api.SubZeroClient(session, "test-key", tokens)
-        with pytest.raises(api.ApiError, match="declined"):
-            await client.unsubscribe_alerts("own-psid", "test-device", {101})
+async def test_a_declined_alert_change_is_an_error(alert_server, client):
+    alert_server["accepted"] = False
+    with pytest.raises(api.ApiError, match="declined"):
+        await client.unsubscribe_alerts("own-psid", "test-device", {101})
