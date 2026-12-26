@@ -128,6 +128,7 @@ async def test_delay_rejection_does_not_change_reported_state(hass, cloud_applia
     cloud_appliance.client.set_ice_delay.side_effect = ApiError("Rejected")
     with pytest.raises(HomeAssistantError, match="Rejected"):
         await cloud_appliance.coordinator.async_set_ice_delay(3600)
+    cloud_appliance.client.set_ice_delay.assert_awaited_once_with("appliance", 3600, 0, False)
     assert hass.states.get("sensor.kitchen_ice_delay_duration").state == "0"
     with pytest.raises(ServiceValidationError, match="no active"):
         await cloud_appliance.coordinator.async_set_ice_delay(end_current=True)
@@ -153,6 +154,7 @@ async def test_ending_delay_refreshes_after_acknowledgment_or_command_error(
     else:
         with pytest.raises(HomeAssistantError, match="HTTP 503"):
             await cloud_appliance.coordinator.async_set_ice_delay(end_current=True)
+    cloud_appliance.client.exit_ice_delay.assert_awaited_once_with("appliance")
     assert cloud_appliance.client.state.await_count == reads + 1
     assert hass.states.get("binary_sensor.kitchen_ice_delay_active").state == "off"
 
@@ -201,15 +203,23 @@ async def test_cancelled_ice_delay_still_refreshes_status(hass, cloud_appliance,
 @pytest.mark.parametrize("end_current", [True, False])
 async def test_ice_delay_stops_on_refusal_or_rate_limit(cloud_appliance, error, end_current):
     await cloud_appliance.update({"delay_active": True, "delay_duration": 3600})
-    reads = cloud_appliance.client.state.await_count
-    cloud_appliance.client.exit_ice_delay.side_effect = error
-    cloud_appliance.client.set_ice_delay.side_effect = error
-    with pytest.raises(HomeAssistantError):
+    client = cloud_appliance.client
+    client.state.reset_mock()
+    command = client.exit_ice_delay if end_current else client.set_ice_delay
+    command.side_effect = error
+    with pytest.raises(HomeAssistantError) as failure:
         await cloud_appliance.coordinator.async_set_ice_delay(3600, end_current=end_current)
-    assert cloud_appliance.client.state.await_count == reads
+    assert failure.value.__cause__ is error
+    client.state.assert_not_awaited()
+    if end_current:
+        client.exit_ice_delay.assert_awaited_once_with("appliance")
+        client.set_ice_delay.assert_not_called()
+    else:
+        client.set_ice_delay.assert_awaited_once_with("appliance", 3600, 0, False)
+        client.exit_ice_delay.assert_not_called()
     if isinstance(error, ApplianceOffline):
         assert not cloud_appliance.coordinator.last_update_success
-        cloud_appliance.client.retry_channel.assert_called_once_with("appliance")
+        client.retry_channel.assert_called_once_with("appliance")
 
 
 async def test_ice_capabilities_are_checked_again_before_writing(hass, cloud_appliance):

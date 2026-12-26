@@ -357,10 +357,12 @@ async def test_cancelled_filter_reset_still_refreshes_status(hass, appliances):
 async def test_air_filter_reset_reports_errors(hass, appliances, error):
     await appliances.update("fridge", {"air_filter_pct_remaining": 10})
     appliances.client.reset_air_filter.side_effect = error
-    with pytest.raises(HomeAssistantError):
+    with pytest.raises(HomeAssistantError) as failure:
         await hass.services.async_call(
             "button", "press", {"entity_id": "button.fridge_reset_air_filter"}, blocking=True
         )
+    assert failure.value.__cause__ is error
+    appliances.client.reset_air_filter.assert_awaited_once_with("fridge")
     assert hass.states.get("sensor.fridge_air_filter_remaining").state == "10"
     if isinstance(error, InvalidAuth):
         flows = hass.config_entries.flow.async_progress_by_handler(DOMAIN)

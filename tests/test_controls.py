@@ -590,7 +590,8 @@ async def test_failed_confirmation_read_stops_retries(hass, controls, disconnect
     controls.client.state.side_effect = read
     with pytest.raises(HomeAssistantError):
         await coordinator.async_set_properties({"air_filter_on": False})
-    assert controls.client.set_property.await_count == 1
+    controls.client.set_property.assert_awaited_once_with("test-fridge", "air_filter_on", False)
+    controls.client.state.assert_awaited_with("test-fridge")
 
 
 async def test_failed_read_on_a_retry_keeps_the_earlier_command_error(hass, controls):
@@ -731,8 +732,10 @@ async def test_rate_limited_refresh_after_cancelled_command_refuses_and_stays_un
     original_state = controls.client.state.side_effect
     controls.states["test-fridge"]["max_ice_on"] = True
     controls.client.state.side_effect = RateLimited(600)
+    controls.client.state.reset_mock()
     with pytest.raises(ServiceValidationError):
         await coordinator.async_set_properties({"frz_set_temp": 1})
+    controls.client.state.assert_awaited_once_with("test-fridge")
     controls.client.set_property.assert_not_awaited()
 
     controls.client.state.side_effect = original_state
@@ -863,10 +866,12 @@ async def test_resent_setting_is_read_back_after_a_disconnect(hass, controls):
         await hass.async_block_till_done()
 
     controls.client.set_property.side_effect = write
+    controls.client.state.reset_mock()
     controls.client.state.side_effect = ApiError("Status read failed.")
     with pytest.raises(HomeAssistantError):
         await coordinator.async_set_properties({"air_filter_on": True}, force=True)
-    assert controls.client.set_property.await_count == 1
+    controls.client.set_property.assert_awaited_once_with("test-fridge", "air_filter_on", True)
+    controls.client.state.assert_awaited_with("test-fridge")
 
 
 async def test_disconnect_between_ordered_writes_rechecks_the_next_setting(hass, controls):
