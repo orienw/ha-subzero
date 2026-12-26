@@ -49,6 +49,19 @@ from tests.test_api import notification
 pytestmark = pytest.mark.usefixtures("enable_custom_integrations")
 
 
+def add_oven(hass, entry, **options):
+    hass.config_entries.async_update_entry(
+        entry,
+        options={
+            "devices": {
+                **entry.data["devices"],
+                "test-oven": {"name": "Wall oven", "temperature_unit": "F"},
+            },
+            **options,
+        },
+    )
+
+
 async def test_reported_properties_drive_entity_discovery(hass, loaded):
     entry, client, _, _, _ = loaded
     registry = er.async_get(hass)
@@ -577,18 +590,9 @@ async def test_setup_recovers_a_reconnected_appliance_while_another_initial_read
 ):
     entry, client, _, _, _ = loaded
     assert await hass.config_entries.async_unload(entry.entry_id)
-    hass.config_entries.async_update_entry(
-        entry,
-        options={
-            "devices": {
-                **entry.data["devices"],
-                "test-oven": {"name": "Wall oven", "temperature_unit": "F"},
-            },
-            "status_poll_interval": 0,
-        },
-        # Outage status checks would read the fridge too.
-        pref_disable_polling=True,
-    )
+    add_oven(hass, entry, status_poll_interval=0)
+    # Outage status checks would read the fridge too.
+    hass.config_entries.async_update_entry(entry, pref_disable_polling=True)
     monkeypatch.setattr("custom_components.subzero.coordinator.random.uniform", lambda *_: 0)
     updates = asyncio.Queue()
     reading, release, reconnected = asyncio.Event(), asyncio.Event(), asyncio.Event()
@@ -853,15 +857,7 @@ async def test_full_service_at_startup_is_not_logged_as_an_error(hass, loaded, c
 async def test_an_appliance_left_unread_by_setup_is_reported(hass, loaded, caplog):
     entry, client, _, _, _ = loaded
     assert await hass.config_entries.async_unload(entry.entry_id)
-    hass.config_entries.async_update_entry(
-        entry,
-        options={
-            "devices": {
-                **entry.data["devices"],
-                "test-oven": {"name": "Wall oven", "temperature_unit": "F"},
-            }
-        },
-    )
+    add_oven(hass, entry)
     fridge = dict(client.state.return_value)
 
     async def watch(device_ids):
@@ -898,15 +894,7 @@ async def test_an_appliance_push_restores_during_setup_is_not_reported(
 ):
     entry, client, updates, _, _ = loaded
     assert await hass.config_entries.async_unload(entry.entry_id)
-    hass.config_entries.async_update_entry(
-        entry,
-        options={
-            "devices": {
-                **entry.data["devices"],
-                "test-oven": {"name": "Wall oven", "temperature_unit": "F"},
-            }
-        },
-    )
+    add_oven(hass, entry)
     monkeypatch.setattr("custom_components.subzero.account.INITIAL_STATE_TIMEOUT", 0)
     fridge = dict(client.state.return_value)
     reading, release = asyncio.Event(), asyncio.Event()
@@ -1319,15 +1307,7 @@ async def test_appliance_list_outage_uses_cached_units(hass, loaded, caplog):
 
 async def test_cached_unit_warning_only_when_setup_proceeds(hass, loaded, caplog):
     entry, client, _, _, _ = loaded
-    hass.config_entries.async_update_entry(
-        entry,
-        options={
-            "devices": {
-                **entry.data["devices"],
-                "test-oven": {"name": "Wall oven", "temperature_unit": "F"},
-            }
-        },
-    )
+    add_oven(hass, entry)
     client.appliances.side_effect = ApiError("Appliance list unavailable")
     recovered = False
 
