@@ -31,6 +31,7 @@ from custom_components.subzero.state import EventTracker
 from tests.common import (
     async_capture_events,
     async_fire_time_changed,
+    submit_options,
 )
 
 oven = pytest.mark.parametrize(
@@ -570,14 +571,8 @@ async def test_enabling_and_disabling_starts_and_cleans_up_our_listener(
     entity_id = "binary_sensor.kitchen_refrigerator_door"
 
     async def configure(enabled):
-        result = await hass.config_entries.options.async_init(entry.entry_id)
-        await hass.config_entries.options.async_configure(
-            result["flow_id"],
-            {
-                "device_ids": ["appliance"],
-                "firebase_alerts": enabled,
-                "status_poll_interval": "300",
-            },
+        await submit_options(
+            hass, entry, ["appliance"], firebase_alerts=enabled, status_poll_interval="300"
         )
         await hass.async_block_till_done()
         assert entry.runtime_data is account
@@ -1197,11 +1192,7 @@ async def test_device_page_removal_stops_alerts_and_keeps_the_account(
 async def test_deselecting_every_appliance_clears_the_alerts_repair(hass, cloud_appliance):
     entry = cloud_appliance.entry
     async_report_firebase_alerts(hass, entry, "Home Assistant could not stay connected to Firebase")
-    result = await hass.config_entries.options.async_init(entry.entry_id)
-    await hass.config_entries.options.async_configure(
-        result["flow_id"],
-        {"device_ids": [], "firebase_alerts": True, "status_poll_interval": "300"},
-    )
+    await submit_options(hass, entry, [], firebase_alerts=True, status_poll_interval="300")
     await hass.async_block_till_done()
     assert entry.state is ConfigEntryState.LOADED
     assert not entry.runtime_data.coordinators

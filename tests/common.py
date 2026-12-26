@@ -27,6 +27,7 @@ __all__ = [
     "async_fire_time_changed",
     "offline_entities_still_available",
     "setup_channel_events",
+    "submit_options",
 ]
 
 
@@ -48,6 +49,13 @@ def setup_channel_events(hass, device_ids) -> list[tuple[str, ChannelOpened]]:
     ):
         return [(device_id, ChannelOpened()) for device_id in device_ids]
     return []
+
+
+async def submit_options(hass, entry, device_ids, **options):
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    return await hass.config_entries.options.async_configure(
+        result["flow_id"], {"device_ids": device_ids, **options}
+    )
 
 
 async def offline_entities_still_available(hass, entry) -> list[str]:

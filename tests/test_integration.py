@@ -43,6 +43,7 @@ from tests.common import (
     allow_signalr_server,
     async_capture_events,
     async_fire_time_changed,
+    submit_options,
 )
 from tests.test_api import notification
 
@@ -2216,10 +2217,8 @@ async def test_configure_changes_state_checks_without_reloading(hass, freezer, l
     client.state.reset_mock()
 
     async def configure(interval):
-        result = await hass.config_entries.options.async_init(entry.entry_id)
-        result = await hass.config_entries.options.async_configure(
-            result["flow_id"],
-            {"device_ids": ["test-fridge"], "status_poll_interval": str(interval)},
+        result = await submit_options(
+            hass, entry, ["test-fridge"], status_poll_interval=str(interval)
         )
         assert result["type"] is FlowResultType.CREATE_ENTRY
         await hass.async_block_till_done()
@@ -2281,13 +2280,8 @@ async def test_configure_resumes_staggered_checks_without_duplicate_timers(
     client.state.reset_mock()
 
     async def configure(interval):
-        result = await hass.config_entries.options.async_init(entry.entry_id)
-        await hass.config_entries.options.async_configure(
-            result["flow_id"],
-            {
-                "device_ids": ["test-fridge", "test-oven"],
-                "status_poll_interval": str(interval),
-            },
+        await submit_options(
+            hass, entry, ["test-fridge", "test-oven"], status_poll_interval=str(interval)
         )
         await hass.async_block_till_done()
         assert entry.runtime_data is account
@@ -2327,10 +2321,7 @@ async def test_configure_changed_selected_units_still_reload(hass, loaded):
     entry, client, _, disconnected, _ = loaded
     account = entry.runtime_data
     client.appliances.return_value = [Appliance("test-fridge", "Kitchen", "C")]
-    result = await hass.config_entries.options.async_init(entry.entry_id)
-    await hass.config_entries.options.async_configure(
-        result["flow_id"], {"device_ids": ["test-fridge"], "status_poll_interval": "300"}
-    )
+    await submit_options(hass, entry, ["test-fridge"], status_poll_interval="300")
     await hass.async_block_till_done()
     assert entry.runtime_data is not account
     assert entry.runtime_data.coordinators["test-fridge"].device["temperature_unit"] == "C"
@@ -2357,11 +2348,7 @@ async def test_configure_selection_during_setup_applies_after_setup(hass, loaded
         await asyncio.wait_for(reading.wait(), 1)
         assert entry.state is ConfigEntryState.SETUP_IN_PROGRESS
         with patch("custom_components.subzero.config_flow.SubZeroClient", return_value=client):
-            result = await hass.config_entries.options.async_init(entry.entry_id)
-            result = await hass.config_entries.options.async_configure(
-                result["flow_id"],
-                {"device_ids": ["test-oven"], "status_poll_interval": "300"},
-            )
+            result = await submit_options(hass, entry, ["test-oven"], status_poll_interval="300")
         assert result["type"] is FlowResultType.CREATE_ENTRY
         assert set(entry.options["devices"]) == {"test-oven"}
     finally:
@@ -2456,10 +2443,7 @@ async def test_configure_retries_failed_setup_with_the_new_selection(hass, loade
     remove_listener = entry.async_on_state_change(mark_ready)
     try:
         with patch("custom_components.subzero.config_flow.SubZeroClient", return_value=client):
-            result = await hass.config_entries.options.async_init(entry.entry_id)
-            result = await hass.config_entries.options.async_configure(
-                result["flow_id"], {"device_ids": ["test-oven"], "status_poll_interval": "300"}
-            )
+            result = await submit_options(hass, entry, ["test-oven"], status_poll_interval="300")
         await asyncio.wait_for(ready.wait(), 1)
     finally:
         remove_listener()
@@ -2474,10 +2458,7 @@ async def test_configure_retries_failed_setup_with_the_new_selection(hass, loade
 @pytest.mark.parametrize("device_page", [False, True])
 async def test_deselecting_removes_only_that_appliance(hass, loaded, device_page):
     entry, client, _, _, _ = loaded
-    first = await hass.config_entries.options.async_init(entry.entry_id)
-    await hass.config_entries.options.async_configure(
-        first["flow_id"], {"device_ids": ["test-fridge", "test-oven"]}
-    )
+    await submit_options(hass, entry, ["test-fridge", "test-oven"])
     await hass.async_block_till_done()
     registry = dr.async_get(hass)
     original = registry.async_get_device_by_identifier((DOMAIN, "test-fridge"), entry.entry_id)
@@ -2486,10 +2467,7 @@ async def test_deselecting_removes_only_that_appliance(hass, loaded, device_page
         oven = registry.async_get_device_by_identifier((DOMAIN, "test-oven"), entry.entry_id)
         assert await async_remove_config_entry_device(hass, entry, oven)
     else:
-        second = await hass.config_entries.options.async_init(entry.entry_id)
-        await hass.config_entries.options.async_configure(
-            second["flow_id"], {"device_ids": ["test-fridge"]}
-        )
+        await submit_options(hass, entry, ["test-fridge"])
     await hass.async_block_till_done()
     assert (
         registry.async_get_device_by_identifier((DOMAIN, "test-fridge"), entry.entry_id).id
@@ -2529,10 +2507,7 @@ async def test_device_page_can_remove_deselected_appliance_during_setup_retry(
     registry = dr.async_get(hass)
     fridge = registry.async_get_device_by_identifier((DOMAIN, "test-fridge"), entry.entry_id)
     client.state.side_effect = ApiError("Appliance unavailable")
-    flow = await hass.config_entries.options.async_init(entry.entry_id)
-    await hass.config_entries.options.async_configure(
-        flow["flow_id"], {"device_ids": ["test-oven"], "status_poll_interval": "300"}
-    )
+    await submit_options(hass, entry, ["test-oven"], status_poll_interval="300")
     await hass.async_block_till_done()
     assert entry.state is ConfigEntryState.SETUP_RETRY
     assert registry.async_get(fridge.id) is not None
@@ -2565,8 +2540,7 @@ async def test_device_page_can_remove_deselected_appliance_during_setup_retry(
 
 async def test_empty_selection_stops_monitoring_but_keeps_account(hass, loaded):
     entry, client, _, _, _ = loaded
-    result = await hass.config_entries.options.async_init(entry.entry_id)
-    await hass.config_entries.options.async_configure(result["flow_id"], {"device_ids": []})
+    await submit_options(hass, entry, [])
     await hass.async_block_till_done()
     assert entry.state is ConfigEntryState.LOADED
     assert entry.runtime_data.coordinators == {}
@@ -2586,10 +2560,7 @@ async def test_one_offline_appliance_does_not_stop_another(hass, loaded, recover
         return good_state
 
     client.state.side_effect = state
-    result = await hass.config_entries.options.async_init(entry.entry_id)
-    await hass.config_entries.options.async_configure(
-        result["flow_id"], {"device_ids": ["test-fridge", "test-oven"]}
-    )
+    await submit_options(hass, entry, ["test-fridge", "test-oven"])
     await hass.async_block_till_done()
     assert entry.state is ConfigEntryState.LOADED
     assert not entry.runtime_data.coordinators["test-oven"].last_update_success
@@ -2710,10 +2681,7 @@ async def oven_loaded(hass, loaded):
         "cav_unrecognized_property": True,
     }
     client.state.side_effect = lambda device_id: oven if device_id == "test-oven" else fridge
-    result = await hass.config_entries.options.async_init(entry.entry_id)
-    await hass.config_entries.options.async_configure(
-        result["flow_id"], {"device_ids": ["test-fridge", "test-oven"]}
-    )
+    await submit_options(hass, entry, ["test-fridge", "test-oven"])
     await hass.async_block_till_done()
     return entry, client, updates
 
