@@ -106,6 +106,13 @@ def _state_for_log(properties: dict) -> dict:
     }
 
 
+def _unconfirmed(command_error: ApiError | None) -> HomeAssistantError:
+    message = "The appliance did not confirm the requested setting."
+    if command_error is not None:
+        message += f" Last command error: {command_error}"
+    return HomeAssistantError(message)
+
+
 class PushLink:
     """Track whether live updates are established for one appliance.
 
@@ -770,7 +777,13 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
                 raise HomeAssistantError("The appliance did not confirm the requested ice mode.")
 
     async def _async_attempt_set_property(
-        self, key: str, value: bool | int, *, resend: bool, pending: dict | None
+        self,
+        key: str,
+        value: bool | int,
+        command_error: ApiError | None,
+        *,
+        resend: bool,
+        pending: dict | None,
     ) -> tuple[datetime | None, ApiError | None]:
         requested_at = dt_util.utcnow()
         matched = control_matches(self.data, key, value, requested_at, self.clock_zone)
@@ -780,7 +793,6 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
             )
         confirmed = asyncio.Event()
         acknowledged = False
-        command_error: ApiError | None = None
 
         @callback
         def confirm() -> None:
@@ -813,16 +825,23 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
                         await asyncio.wait_for(confirmed.wait(), CONTROL_PUSH_TIMEOUT)
             except TimeoutError:
                 pass
-            if matched or not confirmed.is_set():
-                await self._async_confirm_command_generation()
             if matched and not acknowledged:
                 # A value that already matched cannot confirm a write that
                 # failed or went unanswered.
                 return None, command_error
+            if matched:
+                await self._async_confirm_command_generation()
             if not confirmed.is_set():
                 # A status read cancelled by the deadline would leave the
                 # appliance marked as failed, so it runs afterwards.
-                await self.async_refresh()
+                try:
+                    await self.async_read_status()
+                except HomeAssistantError as error:
+                    # A push can still confirm the setting while the read fails.
+                    if confirmed.is_set():
+                        return requested_at, command_error
+                    raise _unconfirmed(command_error) from command_error or error
+                self._command_generation = self._push.epoch
                 confirm()
             return (requested_at if confirmed.is_set() else None), command_error
         finally:
@@ -838,17 +857,12 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
                 if attempt:
                     break
                 raise ServiceValidationError("The appliance is unavailable.")
-            confirmed_at, error = await self._async_attempt_set_property(
-                key, value, resend=resend, pending=pending
+            confirmed_at, last_error = await self._async_attempt_set_property(
+                key, value, last_error, resend=resend, pending=pending
             )
-            if error is not None:
-                last_error = error
             if confirmed_at is not None:
                 return confirmed_at
-        message = "The appliance did not confirm the requested setting."
-        if last_error is not None:
-            message += f" Last command error: {last_error}"
-        raise HomeAssistantError(message) from last_error
+        raise _unconfirmed(last_error) from last_error
 
     async def async_set_ice_delay(
         self,

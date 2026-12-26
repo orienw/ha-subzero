@@ -13,6 +13,7 @@ from homeassistant.util.unit_system import METRIC_SYSTEM, US_CUSTOMARY_SYSTEM
 from custom_components.subzero.api import (
     ApiError,
     Appliance,
+    ApplianceOffline,
     RateLimited,
     StateUpdate,
     token_state,
@@ -565,6 +566,89 @@ async def test_missing_push_uses_one_status_read_to_confirm(hass, controls):
     assert hass.states.get("switch.kitchen_air_purification").state == "off"
     assert controls.client.state.await_count == reads + 1
     assert controls.client.set_property.await_count == 1
+
+
+@pytest.mark.parametrize(
+    ("disconnect", "error"),
+    [
+        (None, ApplianceOffline()),
+        ("write", ApplianceOffline()),
+        ("read", ApplianceOffline()),
+        (None, RateLimited(300)),
+    ],
+)
+async def test_failed_confirmation_read_stops_retries(hass, controls, disconnect, error):
+    coordinator = controls.entry.runtime_data.coordinators["test-fridge"]
+    original = controls.client.state.side_effect
+    controls.client.state.reset_mock()
+
+    async def drop_during(step):
+        if disconnect == step:
+            await controls.updates.put(ApiError("Stream disconnected"))
+            await hass.async_block_till_done()
+
+    async def write(*_):
+        await drop_during("write")
+
+    async def read(device_id):
+        if controls.client.state.await_count == 1:
+            await drop_during("read")
+            raise error
+        return original(device_id)
+
+    controls.client.set_property.side_effect = write
+    controls.client.state.side_effect = read
+    with pytest.raises(HomeAssistantError):
+        await coordinator.async_set_properties({"air_filter_on": False})
+    assert controls.client.set_property.await_count == 1
+
+
+async def test_failed_read_on_a_retry_keeps_the_earlier_command_error(hass, controls):
+    coordinator = controls.entry.runtime_data.coordinators["test-fridge"]
+    controls.client.state.reset_mock()
+
+    async def read(device_id):
+        if controls.client.state.await_count > 1:
+            raise ApiError("Status read failed.")
+        return dict(controls.states[device_id])
+
+    controls.client.set_property.side_effect = [ApiError("Sub-Zero returned HTTP 503."), None]
+    controls.client.state.side_effect = read
+    with pytest.raises(HomeAssistantError, match="HTTP 503"):
+        await coordinator.async_set_properties({"air_filter_on": False})
+    assert controls.client.set_property.await_count == 2
+
+
+async def test_push_during_a_failed_confirmation_read_confirms(hass, controls):
+    coordinator = controls.entry.runtime_data.coordinators["test-fridge"]
+
+    async def read(device_id):
+        update = StateUpdate({"air_filter_on": False}, full=False)
+        await controls.updates.put((device_id, update))
+        await hass.async_block_till_done()
+        raise RateLimited(300)
+
+    controls.client.set_property.side_effect = None
+    controls.client.state.side_effect = read
+    await coordinator.async_set_properties({"air_filter_on": False})
+    assert controls.client.set_property.await_count == 1
+    assert hass.states.get("switch.kitchen_air_purification").state == "off"
+
+
+async def test_confirmation_read_after_a_disconnect_clears_the_next_setting(hass, controls):
+    coordinator = controls.entry.runtime_data.coordinators["test-fridge"]
+    controls.client.state.reset_mock()
+
+    async def write(device_id, key, value):
+        controls.states[device_id][key] = value
+        if key == "air_filter_on":
+            await controls.updates.put(ApiError("Stream disconnected"))
+            await hass.async_block_till_done()
+
+    controls.client.set_property.side_effect = write
+    await coordinator.async_set_properties({"air_filter_on": False, "frz_set_temp": 1})
+    # One read confirms each setting.
+    assert controls.client.state.await_count == 2
 
 
 async def test_queued_write_revalidates_after_the_previous_one(hass, controls):
