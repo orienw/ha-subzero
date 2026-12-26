@@ -89,7 +89,8 @@ def test_notifications_from_other_accounts_are_ignored(caplog):
 
 def test_notifications_for_unselected_appliances_are_ignored(caplog):
     caplog.set_level(logging.DEBUG, logger="custom_components.subzero.api")
-    event = notification({}, device="other")
+    event = notification({})
+    event["arguments"] = [{"DeviceId": "other", "Payload": "[]"}]
     assert api.parse_notification(event, "owner", ["test-fridge"]) is None
     assert "unselected appliance" in caplog.text
 
@@ -133,11 +134,13 @@ def test_a_null_model_does_not_discard_a_door_change():
     )
 
 
-@pytest.mark.parametrize("message_type", [1, 2, 6, 9])
+@pytest.mark.parametrize("message_type", [1, 2, 6, 8, 9])
 @pytest.mark.parametrize("wrapper", [None, "resp", "props"])
 def test_door_changes_do_not_require_a_model_or_message_type(message_type, wrapper):
     state = {"ref_door_ajar": True}
     pload = {wrapper: state} if wrapper else state
+    if message_type == 8 and wrapper:
+        pload.update(seq=87, notif_type=201)
     event = notification({}, message_type=message_type, pload=pload)
     assert api.parse_notification(event, "owner", ["test-fridge"]) == (
         "test-fridge",
@@ -258,18 +261,6 @@ def test_notification_logs_redact_invalid_order_metadata(caplog, timestamp, sequ
     assert "seq=None" in caplog.text
     assert "private-timestamp" not in caplog.text
     assert "private-sequence" not in caplog.text
-
-
-def test_property_changes_are_read_from_alert_payloads():
-    event = notification(
-        {},
-        message_type=8,
-        pload={"seq": 87, "notif_type": 201, "props": {"ref_door_ajar": True}},
-    )
-    assert api.parse_notification(event, "owner", ["test-fridge"]) == (
-        "test-fridge",
-        api.StateUpdate({"ref_door_ajar": True}, full=False),
-    )
 
 
 @pytest.mark.parametrize("value", [None, "bad", "nan", "inf"])
@@ -970,11 +961,21 @@ async def test_invalid_control_fields_never_send_a_request(control_server, clien
 
 
 @pytest.mark.parametrize(
-    "response", [{"status": 1}, {"status": False}, {"error": "private detail"}]
+    "response",
+    [
+        {"status": 1},
+        {"status": 3, "resp": {}},
+        {"status": False},
+        {"status": True, "resp": {}},
+        {"resp": {"status": 3}},
+        {"resp": {"error": "private detail"}},
+        {"resp": None},
+        {"error": "private detail"},
+    ],
 )
 async def test_rejection_inside_http_200_is_an_error(control_server, client, response):
     control_server["response"] = response
-    with pytest.raises(api.ApiError, match="rejected the setting") as error:
+    with pytest.raises(api.ApiError, match="rejected the setting|invalid API") as error:
         await client.set_property("test-fridge", "air_filter_on", False)
     assert "private detail" not in str(error.value)
     assert len(control_server["requests"]) == 1
@@ -1024,23 +1025,6 @@ def test_every_supported_control_passes_the_write_allowlist(appliance_type):
 async def test_bare_acknowledgements_complete_the_write(control_server, client, status, body):
     control_server.update(status=status, response=body)
     await client.set_property("test-fridge", "cav_light_on", True)
-    assert len(control_server["requests"]) == 1
-
-
-@pytest.mark.parametrize(
-    "body",
-    [
-        {"resp": {"status": 3}},
-        {"status": 3, "resp": {}},
-        {"status": True, "resp": {}},
-        {"resp": {"error": "private error"}},
-        {"resp": None},
-    ],
-)
-async def test_nested_cloud_command_errors_are_not_accepted(control_server, client, body):
-    control_server["response"] = body
-    with pytest.raises(api.ApiError):
-        await client.set_property("test-fridge", "cav_light_on", True)
     assert len(control_server["requests"]) == 1
 
 
@@ -1951,27 +1935,6 @@ def test_invalid_json_is_still_rejected(body):
         api._object(body)
 
 
-async def test_unselected_appliance_payloads_are_not_parsed(notification_stream, caplog):
-    client, stream, frames, _ = notification_stream
-    caplog.set_level(logging.DEBUG, logger="custom_components.subzero.api")
-    envelope = {"DeviceId": "other-fridge", "Payload": "[]"}
-    frames.append(
-        json.dumps(
-            {"type": 1, "target": "ConnectedApplianceMessage", "arguments": [json.dumps(envelope)]}
-        )
-        + api.SEPARATOR
-        + json.dumps(notification({"ref_door_ajar": True}))
-        + api.SEPARATOR
-    )
-    async with asyncio.timeout(5):
-        assert await anext(stream) == (
-            "test-fridge",
-            api.StateUpdate({"ref_door_ajar": True}, full=False),
-        )
-    assert "unselected appliance" in caplog.text
-    assert "Skipping invalid" not in caplog.text
-
-
 async def test_notification_counts_include_dropped_messages_but_not_heartbeats(notification_stream):
     client, stream, frames, _ = notification_stream
     frames.append(
@@ -1981,7 +1944,9 @@ async def test_notification_counts_include_dropped_messages_but_not_heartbeats(n
                 "invalid-json",
                 json.dumps(notification({}, device="unselected")),
                 json.dumps({"type": 1, "target": "ConnectedApplianceMessage", "arguments": {}}),
-                json.dumps(notification({}, pload={"diagnostic_status": "0x0"})),
+                json.dumps(
+                    notification({}, device="test-oven", pload={"diagnostic_status": "0x0"})
+                ),
                 json.dumps(notification({"ref_door_ajar": True})),
                 "",
             ]
@@ -1993,7 +1958,7 @@ async def test_notification_counts_include_dropped_messages_but_not_heartbeats(n
     assert client.notification_stats["ignored"] == 2
     assert client.notification_stats["invalid"] == 2
     assert client.notification_stats["last_received"] is not None
-    assert set(client.last_messages) == {"test-fridge"}
+    assert set(client.last_messages) == {"test-fridge", "test-oven"}
 
 
 async def test_connection_diagnostics_record_handshake_and_heartbeats(notification_stream):
@@ -2029,20 +1994,6 @@ async def test_handshake_payload_refreshes_connection_frame_timestamp(
     stats = client.notification_stats
     assert stats["last_received"] is not None
     assert stats["last_frame_received"] == stats["connected_at"]
-
-
-async def test_messages_without_state_still_show_channel_activity(notification_stream):
-    client, stream, frames, _ = notification_stream
-    frames.append(
-        json.dumps(notification({}, device="test-oven", pload={"diagnostic_status": "0x0"}))
-        + api.SEPARATOR
-        + json.dumps(notification({"ref_door_ajar": True}))
-        + api.SEPARATOR
-    )
-    async with asyncio.timeout(5):
-        assert (await anext(stream))[0] == "test-fridge"
-    assert set(client.last_messages) == {"test-fridge", "test-oven"}
-    assert client.notification_stats["ignored"] == 1
 
 
 @pytest.mark.parametrize(
