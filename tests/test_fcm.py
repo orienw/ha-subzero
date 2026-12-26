@@ -749,45 +749,23 @@ async def test_reenabling_firebase_waits_for_server_cleanup_before_subscribing(
     entry = cloud_appliance.entry
     account = entry.runtime_data
     client = cloud_appliance.client
-    subscribed = set()
+    completed = []
     cleanup_started = asyncio.Event()
     release_cleanup = asyncio.Event()
-    replacement_read = asyncio.Event()
-    cleanup_cancelled = False
-    server_cleanup = None
-
-    async def read_subscriptions(psid, device_id):
-        if cleanup_started.is_set():
-            replacement_read.set()
-        return set(subscribed)
 
     async def subscribe(psid, device_id, keys):
-        subscribed.update(keys)
-
-    async def remote_cleanup():
-        await release_cleanup.wait()
-        if cleanup_cancelled:
-            await replacement_read.wait()
-        subscribed.clear()
+        completed.append("subscribe")
 
     async def delayed_cleanup(psid, device_id):
-        nonlocal cleanup_cancelled, server_cleanup
-        server_cleanup = asyncio.create_task(remote_cleanup())
         cleanup_started.set()
-        try:
-            await asyncio.shield(server_cleanup)
-        except asyncio.CancelledError:
-            cleanup_cancelled = True
-            raise
+        await release_cleanup.wait()
+        completed.append("cleanup")
 
-    client.alert_types.side_effect = read_subscriptions
     client.subscribe_alerts.side_effect = subscribe
     client.unsubscribe_all_alerts.side_effect = delayed_cleanup
     set_firebase_alerts(hass, entry, True)
     await hass.async_block_till_done()
     assert account.alerts is not None and account.alerts.subscription_healthy
-    desired = set(subscribed)
-    assert desired
     set_firebase_alerts(hass, entry, False)
     try:
         await asyncio.wait_for(cleanup_started.wait(), 1)
@@ -795,19 +773,15 @@ async def test_reenabling_firebase_waits_for_server_cleanup_before_subscribing(
         set_firebase_alerts(hass, entry, True)
         await asyncio.wait_for(cleaning._stop.wait(), 1)
         await asyncio.sleep(0)
-        release_cleanup.set()
-        await asyncio.wait_for(hass.async_block_till_done(), 1)
-        await asyncio.wait_for(server_cleanup, 1)
     finally:
         release_cleanup.set()
+    await asyncio.wait_for(hass.async_block_till_done(), 1)
     assert entry.runtime_data is account
     assert account.alerts.subscription_healthy
-    assert subscribed == desired
-    assert len(push_clients) == 2
-    assert not push_clients[0].do_listen
+    assert completed == ["subscribe", "cleanup", "subscribe"]
+    client.unsubscribe_all_alerts.assert_awaited_once()
+    assert [push.do_listen for push in push_clients] == [False, True]
     assert all(task.done() for task in push_clients[0].tasks)
-    assert push_clients[1].do_listen
-    assert client.subscribe_alerts.await_count == 2
 
 
 @fridge
@@ -817,32 +791,17 @@ async def test_disabling_firebase_waits_for_server_subscription_before_cleanup(
     entry = cloud_appliance.entry
     account = entry.runtime_data
     client = cloud_appliance.client
-    subscribed = set()
+    completed = []
     subscribe_started = asyncio.Event()
     release_subscribe = asyncio.Event()
-    cleanup_finished = asyncio.Event()
-    subscribe_cancelled = False
-    server_subscription = None
-
-    async def remote_subscribe(keys):
-        await release_subscribe.wait()
-        if subscribe_cancelled:
-            await cleanup_finished.wait()
-        subscribed.update(keys)
 
     async def delayed_subscribe(psid, device_id, keys):
-        nonlocal subscribe_cancelled, server_subscription
-        server_subscription = asyncio.create_task(remote_subscribe(keys))
         subscribe_started.set()
-        try:
-            await asyncio.shield(server_subscription)
-        except asyncio.CancelledError:
-            subscribe_cancelled = True
-            raise
+        await release_subscribe.wait()
+        completed.append("subscribe")
 
     async def cleanup(psid, device_id):
-        subscribed.clear()
-        cleanup_finished.set()
+        completed.append("cleanup")
 
     client.subscribe_alerts.side_effect = delayed_subscribe
     client.unsubscribe_all_alerts.side_effect = cleanup
@@ -853,18 +812,15 @@ async def test_disabling_firebase_waits_for_server_subscription_before_cleanup(
         set_firebase_alerts(hass, entry, False)
         await asyncio.wait_for(subscribing._stop.wait(), 1)
         await asyncio.sleep(0)
-        release_subscribe.set()
-        await asyncio.wait_for(hass.async_block_till_done(), 1)
-        await asyncio.wait_for(server_subscription, 1)
     finally:
         release_subscribe.set()
+    await asyncio.wait_for(hass.async_block_till_done(), 1)
     assert entry.runtime_data is account
-    assert cleanup_finished.is_set()
-    assert not subscribed
+    assert completed == ["subscribe", "cleanup"]
+    client.subscribe_alerts.assert_awaited_once()
     assert entry.data["fcm_registration_ids"] == {}
-    assert len(push_clients) == 1
-    assert not push_clients[0].do_listen
     assert all(task.done() for task in push_clients[0].tasks)
+    assert [push.do_listen for push in push_clients] == [False]
 
 
 @oven
@@ -1157,7 +1113,7 @@ async def test_device_page_removal_stops_alerts_and_keeps_the_account(
     assert entry.state is ConfigEntryState.LOADED
     assert entry.options == {"devices": {}, "firebase_alerts": True, "status_poll_interval": 300}
     assert not entry.runtime_data.coordinators
-    assert not push_clients[0].do_listen
+    assert [push.do_listen for push in push_clients] == [False]
     cloud_appliance.client.unsubscribe_all_alerts.assert_awaited_once_with(psid, "appliance")
     assert entry.data["fcm_registration_ids"] == {}
 
