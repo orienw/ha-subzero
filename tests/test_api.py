@@ -597,17 +597,30 @@ async def test_connection_limit_checks_the_request_endpoint(tokens, url, full):
     assert isinstance(caught.value, api.ConnectionLimitReached) is full
 
 
-@pytest.mark.parametrize("offline", [False, True, "recover"])
-@pytest.mark.parametrize("slow_open", [False, True])
+@pytest.mark.freeze_time(tick=True)
+@pytest.mark.parametrize(
+    ("slow_open", "failure", "recover"),
+    [
+        (False, None, False),
+        (True, None, False),
+        (False, 503, False),
+        (True, 503, False),
+        (False, 503, True),
+        (True, 503, True),
+        (False, 429, True),
+    ],
+)
 async def test_single_signalr_connection_routes_multiple_appliances(
-    hass, aiohttp_server, monkeypatch, socket_enabled, tokens, offline, slow_open
+    hass, aiohttp_server, monkeypatch, socket_enabled, tokens, freezer, slow_open, failure, recover
 ):
     sockets = []
     opened = []
-    recovered = asyncio.Event()
-    release_open = asyncio.Event()
     first_update = asyncio.Event()
     heartbeat = asyncio.Event()
+    snapshots = {
+        "test-fridge": {"appliance_model": "FRIDGE", "service_required": False},
+        "test-oven": {"appliance_model": "OVEN", "service_required": True},
+    }
 
     async def negotiate_user(request):
         assert request.headers.getall("User-Agent") == ["Dart/3.11 (dart:io)"]
@@ -657,17 +670,14 @@ async def test_single_signalr_connection_routes_multiple_appliances(
         device_id = request.match_info["device_id"]
         assert (await request.json())["pload"]["cmd"] == "open_cloud_async"
         opened.append(device_id)
-        if slow_open and device_id == "test-oven":
-            await release_open.wait()
-        if (
-            offline
-            and device_id == "test-oven"
-            and (offline != "recover" or opened.count(device_id) == 1)
-        ):
-            return web.json_response({}, status=503)
-        event = notification(
-            {"appliance_model": "ANY-MODEL", "service_required": False}, full=True, device=device_id
-        )
+        if device_id == "test-oven":
+            if slow_open:
+                # The fridge and heartbeats must keep flowing during a slow oven request.
+                await first_update.wait()
+                await heartbeat.wait()
+            if failure and opened.count(device_id) == 1:
+                return web.json_response({}, status=failure, headers={"Retry-After": "1"})
+        event = notification(snapshots[device_id], full=True, device=device_id)
         unrelated = notification({"unit_on": True}, device="other-owner-device")
         await sockets[0].send_str(
             json.dumps(unrelated) + api.SEPARATOR + json.dumps(event) + api.SEPARATOR
@@ -685,43 +695,46 @@ async def test_single_signalr_connection_routes_multiple_appliances(
     allow_signalr_server(monkeypatch, origin)
     monkeypatch.setattr(api, "PING_INTERVAL", 0.01)
     monkeypatch.setattr(api, "RECONNECT_DELAY", 0.2)
-    monkeypatch.setattr("random.uniform", lambda *_: 0)
-    received = {}
+    monkeypatch.setattr(api.random, "uniform", lambda *_: 0)
     session = async_get_clientsession(hass)
     original_headers = dict(session.headers)
     stream = api.SubZeroClient(session, "test-key", tokens).watch(["test-fridge", "test-oven"])
-
-    async def collect():
-        try:
-            async for device_id, update in stream:
-                if isinstance(update, api.ChannelOpened):
-                    continue
-                received[device_id] = update
-                first_update.set()
-                if device_id == "test-oven" and isinstance(update, api.StateUpdate):
-                    recovered.set()
-                if len(received) == 2 and (offline != "recover" or recovered.is_set()):
-                    break
-        finally:
-            await stream.aclose()
-
-    collector = asyncio.create_task(collect())
+    oven = []
+    oven_opened = False
     try:
         async with asyncio.timeout(5):
-            if slow_open:
-                await first_update.wait()
-                await heartbeat.wait()
-                release_open.set()
-            await collector
+            while not first_update.is_set() or len(oven) < (2 if recover else 1):
+                device_id, update = await anext(stream)
+                if isinstance(update, api.ChannelOpened):
+                    if device_id == "test-oven":
+                        oven_opened = True
+                    continue
+                if device_id == "test-fridge":
+                    assert update == api.StateUpdate(snapshots[device_id], full=True)
+                    first_update.set()
+                    continue
+                assert device_id == "test-oven"
+                oven.append(update)
+                if recover and len(oven) == 1:
+                    assert isinstance(update, api.ApiError)
+                    assert not oven_opened
+                    # Advance both the HTTP cooldown and the channel retry clock.
+                    freezer.tick(2)
+            assert len(sockets) == 1 and not sockets[0].closed
     finally:
-        release_open.set()
-        collector.cancel()
-        await asyncio.gather(collector, return_exceptions=True)
+        first_update.set()
+        heartbeat.set()
+        await stream.aclose()
     assert dict(session.headers) == original_headers
-    assert len(sockets) == 1
-    assert opened == ["test-fridge", "test-oven"] + (["test-oven"] if offline == "recover" else [])
-    assert isinstance(received["test-fridge"], api.StateUpdate)
-    assert isinstance(received["test-oven"], api.ApiError if offline is True else api.StateUpdate)
+    assert opened == ["test-fridge", "test-oven"] + (["test-oven"] if recover else [])
+    if failure == 429:
+        assert isinstance(oven[0], api.RateLimited)
+        assert oven[0].retry_after == 1
+        assert oven_opened
+    elif failure == 503:
+        assert oven[0].status == 503
+    if not failure or recover:
+        assert oven[-1] == api.StateUpdate(snapshots["test-oven"], full=True)
 
 
 @pytest.mark.parametrize("error", [None, InvalidAuth("Expired"), api.RateLimited(300)])
@@ -797,70 +810,6 @@ async def test_stream_surfaces_channel_errors_without_leaking_tasks(notification
             for failure in client.channel_errors["test-fridge"]
         ] == [(type(error).__name__, False)]
     session.ws_connect.return_value.__aexit__.assert_awaited_once()
-
-
-async def test_a_rate_limited_channel_keeps_the_connection_for_the_others(
-    aiohttp_server, monkeypatch, socket_enabled, client
-):
-    sockets = []
-    opened = []
-
-    async def negotiate_user(request):
-        return web.json_response({"url": origin + "/client/", "accessToken": "token"})
-
-    async def negotiate_transport(request):
-        return web.json_response({"connectionToken": "connection"})
-
-    async def websocket(request):
-        socket = web.WebSocketResponse()
-        await socket.prepare(request)
-        sockets.append(socket)
-        await socket.receive_str()
-        await socket.send_str("{}" + api.SEPARATOR)
-        async for _message in socket:
-            pass
-        return socket
-
-    async def command(request):
-        device_id = request.match_info["device_id"]
-        opened.append(device_id)
-        if device_id == "test-oven" and opened.count(device_id) == 1:
-            return web.json_response({}, status=429)
-        await sockets[0].send_str(
-            json.dumps(notification({"appliance_model": "ANY"}, full=True, device=device_id))
-            + api.SEPARATOR
-        )
-        return web.json_response({})
-
-    app = web.Application()
-    app.router.add_post("/signal-r/negotiateUser", negotiate_user)
-    app.router.add_post("/client/negotiate", negotiate_transport)
-    app.router.add_get("/client/", websocket)
-    app.router.add_post("/consumerapp/device/{device_id}/directmethod/executeAPICmd", command)
-    server = await aiohttp_server(app)
-    origin = str(server.make_url("/")).rstrip("/")
-    monkeypatch.setattr(api, "API_BASE", origin)
-    allow_signalr_server(monkeypatch, origin)
-    monkeypatch.setattr(api, "retry_delay", lambda _: 0.5)
-    monkeypatch.setattr(api, "RECONNECT_DELAY", 0.01)
-    monkeypatch.setattr(api, "PING_INTERVAL", 0.05)
-    monkeypatch.setattr(api.random, "uniform", lambda _low, _high: 0)
-    stream = client.watch(["test-fridge", "test-oven"])
-    try:
-        events = []
-        async with asyncio.timeout(3):
-            while not any(isinstance(event, api.RateLimited) for _, event in events):
-                events.append(await anext(stream))
-        assert events[-1][0] == "test-oven" and isinstance(events[-1][1], api.RateLimited)
-        async with asyncio.timeout(3):
-            while events[-1] != ("test-oven", api.ChannelOpened()):
-                events.append(await anext(stream))
-            events.append(await anext(stream))
-        assert events[-1] == ("test-oven", api.StateUpdate({"appliance_model": "ANY"}, True))
-        assert len(sockets) == 1 and not sockets[0].closed
-        assert opened == ["test-fridge", "test-oven", "test-oven"]
-    finally:
-        await stream.aclose()
 
 
 @pytest.fixture
@@ -1120,7 +1069,7 @@ async def test_live_signalr_connection_stays_open_through_channel_reopens(
 ):
     sockets = []
     commands = []
-    pings = []
+    ping = asyncio.Event()
     negotiations = []
 
     async def negotiate_user(request):
@@ -1141,7 +1090,7 @@ async def test_live_signalr_connection_stays_open_through_channel_reopens(
         await socket.send_str("{}" + api.SEPARATOR)
         async for message in socket:
             if message.type == aiohttp.WSMsgType.TEXT:
-                pings.append(message.data)
+                ping.set()
                 await socket.send_str('{"type":6}' + api.SEPARATOR)
         return socket
 
@@ -1171,8 +1120,7 @@ async def test_live_signalr_connection_stays_open_through_channel_reopens(
         delay, reopen = await channel_reopen_waits.get()
         # A channel that is still opening is not reopened.
         await opened.wait()
-        while not pings:
-            await asyncio.sleep(0.01)
+        await ping.wait()
         reopen.set_result(None)
         return delay
 
