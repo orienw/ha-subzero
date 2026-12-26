@@ -28,37 +28,24 @@ from .controls import (
 )
 from .entity import SubZeroEntity, async_setup_entities
 
-TEMPERATURE_DESCRIPTIONS = (
-    *(
-        NumberEntityDescription(
-            key=key,
-            name=name,
-            device_class=NumberDeviceClass.TEMPERATURE,
-            native_unit_of_measurement=UnitOfTemperature.FAHRENHEIT,
-            native_step=1,
-        )
-        for key, name in (
-            ("ref_set_temp", "Refrigerator setpoint"),
-            ("ref2_set_temp", "Refrigerator drawer setpoint"),
-            ("frz_set_temp", "Freezer setpoint"),
-            ("crisp_set_temp", "Crisper setpoint"),
-            ("wine_set_temp", "Wine setpoint"),
-            ("wine2_set_temp", "Wine setpoint 2"),
-        )
-    ),
-    *(
-        NumberEntityDescription(
-            key=key,
-            name=name,
-            device_class=NumberDeviceClass.TEMPERATURE,
-            native_unit_of_measurement=UnitOfTemperature.FAHRENHEIT,
-            native_step=5,
-        )
-        for key, name in (
-            ("cav_probe_set_temp", "Probe target temperature"),
-            ("cav2_probe_set_temp", "Lower oven probe target temperature"),
-        )
-    ),
+TEMPERATURE_DESCRIPTIONS = tuple(
+    NumberEntityDescription(
+        key=key,
+        name=name,
+        device_class=NumberDeviceClass.TEMPERATURE,
+        native_unit_of_measurement=UnitOfTemperature.FAHRENHEIT,
+        native_step=5 if key.endswith("_probe_set_temp") else 1,
+    )
+    for key, name in (
+        ("ref_set_temp", "Refrigerator setpoint"),
+        ("ref2_set_temp", "Refrigerator drawer setpoint"),
+        ("frz_set_temp", "Freezer setpoint"),
+        ("crisp_set_temp", "Crisper setpoint"),
+        ("wine_set_temp", "Wine setpoint"),
+        ("wine2_set_temp", "Wine setpoint 2"),
+        ("cav_probe_set_temp", "Probe target temperature"),
+        ("cav2_probe_set_temp", "Lower oven probe target temperature"),
+    )
 )
 TIMER_DESCRIPTIONS = tuple(
     NumberEntityDescription(
