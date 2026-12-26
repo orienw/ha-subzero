@@ -56,6 +56,20 @@ ENUM_VALUES = {
     },
     **{f"{prefix}_gourmet_recipe": GOURMET_RECIPES for prefix in OVEN_PREFIXES},
 }
+
+
+def _temperature(
+    key: str, name: str, state_class: SensorStateClass | None = None
+) -> SensorEntityDescription:
+    return SensorEntityDescription(
+        key=key,
+        name=name,
+        device_class=SensorDeviceClass.TEMPERATURE,
+        native_unit_of_measurement=UnitOfTemperature.FAHRENHEIT,
+        state_class=state_class,
+    )
+
+
 # Entities write state in this order within one update, and automations can observe it.
 DESCRIPTIONS = (
     SensorEntityDescription(
@@ -72,68 +86,16 @@ DESCRIPTIONS = (
         device_class=SensorDeviceClass.DURATION,
         native_unit_of_measurement=UnitOfTime.SECONDS,
     ),
-    SensorEntityDescription(
-        key="ref_set_temp",
-        name="Refrigerator setpoint",
-        device_class=SensorDeviceClass.TEMPERATURE,
-        native_unit_of_measurement=UnitOfTemperature.FAHRENHEIT,
-    ),
-    SensorEntityDescription(
-        key="ref2_set_temp",
-        name="Refrigerator drawer setpoint",
-        device_class=SensorDeviceClass.TEMPERATURE,
-        native_unit_of_measurement=UnitOfTemperature.FAHRENHEIT,
-    ),
-    SensorEntityDescription(
-        key="frz_set_temp",
-        name="Freezer setpoint",
-        device_class=SensorDeviceClass.TEMPERATURE,
-        native_unit_of_measurement=UnitOfTemperature.FAHRENHEIT,
-    ),
-    SensorEntityDescription(
-        key="crisp_set_temp",
-        name="Crisper setpoint",
-        device_class=SensorDeviceClass.TEMPERATURE,
-        native_unit_of_measurement=UnitOfTemperature.FAHRENHEIT,
-    ),
-    SensorEntityDescription(
-        key="wine_set_temp",
-        name="Wine setpoint",
-        device_class=SensorDeviceClass.TEMPERATURE,
-        native_unit_of_measurement=UnitOfTemperature.FAHRENHEIT,
-    ),
-    SensorEntityDescription(
-        key="wine2_set_temp",
-        name="Wine setpoint 2",
-        device_class=SensorDeviceClass.TEMPERATURE,
-        native_unit_of_measurement=UnitOfTemperature.FAHRENHEIT,
-    ),
-    SensorEntityDescription(
-        key="cav_temp",
-        name="Oven temperature",
-        device_class=SensorDeviceClass.TEMPERATURE,
-        native_unit_of_measurement=UnitOfTemperature.FAHRENHEIT,
-        state_class=SensorStateClass.MEASUREMENT,
-    ),
-    SensorEntityDescription(
-        key="cav_set_temp",
-        name="Oven setpoint",
-        device_class=SensorDeviceClass.TEMPERATURE,
-        native_unit_of_measurement=UnitOfTemperature.FAHRENHEIT,
-    ),
-    SensorEntityDescription(
-        key="cav_probe_temp",
-        name="Probe temperature",
-        device_class=SensorDeviceClass.TEMPERATURE,
-        native_unit_of_measurement=UnitOfTemperature.FAHRENHEIT,
-        state_class=SensorStateClass.MEASUREMENT,
-    ),
-    SensorEntityDescription(
-        key="cav_probe_set_temp",
-        name="Probe setpoint",
-        device_class=SensorDeviceClass.TEMPERATURE,
-        native_unit_of_measurement=UnitOfTemperature.FAHRENHEIT,
-    ),
+    _temperature("ref_set_temp", "Refrigerator setpoint"),
+    _temperature("ref2_set_temp", "Refrigerator drawer setpoint"),
+    _temperature("frz_set_temp", "Freezer setpoint"),
+    _temperature("crisp_set_temp", "Crisper setpoint"),
+    _temperature("wine_set_temp", "Wine setpoint"),
+    _temperature("wine2_set_temp", "Wine setpoint 2"),
+    _temperature("cav_temp", "Oven temperature", SensorStateClass.MEASUREMENT),
+    _temperature("cav_set_temp", "Oven setpoint"),
+    _temperature("cav_probe_temp", "Probe temperature", SensorStateClass.MEASUREMENT),
+    _temperature("cav_probe_set_temp", "Probe setpoint"),
     SensorEntityDescription(
         key="air_filter_pct_remaining",
         name="Air filter remaining",
@@ -156,32 +118,10 @@ DESCRIPTIONS = (
         state_class=SensorStateClass.MEASUREMENT,
         entity_category=EntityCategory.DIAGNOSTIC,
     ),
-    SensorEntityDescription(
-        key="cav2_temp",
-        name="Lower oven temperature",
-        device_class=SensorDeviceClass.TEMPERATURE,
-        native_unit_of_measurement=UnitOfTemperature.FAHRENHEIT,
-        state_class=SensorStateClass.MEASUREMENT,
-    ),
-    SensorEntityDescription(
-        key="cav2_set_temp",
-        name="Lower oven setpoint",
-        device_class=SensorDeviceClass.TEMPERATURE,
-        native_unit_of_measurement=UnitOfTemperature.FAHRENHEIT,
-    ),
-    SensorEntityDescription(
-        key="cav2_probe_temp",
-        name="Lower oven probe temperature",
-        device_class=SensorDeviceClass.TEMPERATURE,
-        native_unit_of_measurement=UnitOfTemperature.FAHRENHEIT,
-        state_class=SensorStateClass.MEASUREMENT,
-    ),
-    SensorEntityDescription(
-        key="cav2_probe_set_temp",
-        name="Lower oven probe setpoint",
-        device_class=SensorDeviceClass.TEMPERATURE,
-        native_unit_of_measurement=UnitOfTemperature.FAHRENHEIT,
-    ),
+    _temperature("cav2_temp", "Lower oven temperature", SensorStateClass.MEASUREMENT),
+    _temperature("cav2_set_temp", "Lower oven setpoint"),
+    _temperature("cav2_probe_temp", "Lower oven probe temperature", SensorStateClass.MEASUREMENT),
+    _temperature("cav2_probe_set_temp", "Lower oven probe setpoint"),
     *(
         SensorEntityDescription(
             key=f"hob{zone}_power_level", name=f"Cooktop zone {zone} power level", icon="mdi:gauge"
@@ -197,13 +137,7 @@ DESCRIPTIONS = (
         entity_registry_enabled_default=False,
     ),
     *(
-        SensorEntityDescription(
-            key=key,
-            name=name,
-            device_class=SensorDeviceClass.TEMPERATURE,
-            native_unit_of_measurement=UnitOfTemperature.FAHRENHEIT,
-            state_class=SensorStateClass.MEASUREMENT,
-        )
+        _temperature(key, name, SensorStateClass.MEASUREMENT)
         for key, name in (
             ("ref_display_temp", "Refrigerator display temperature"),
             ("ref2_display_temp", "Refrigerator drawer display temperature"),
