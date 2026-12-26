@@ -410,7 +410,7 @@ async def test_incomplete_captcha_prompts_for_a_new_image(
     assert result["errors"] == {"base": "captcha_unavailable"}
 
 
-async def test_phonefactor_sms_login_with_captcha(login_server, login_client):
+async def test_phonefactor_sms_login_with_captcha(login_server, login_client, freezer):
     login_server["failure"] = "phonefactor"
     with pytest.raises(auth.LoginChallenge):
         await login_client.login("owner@example.test", "test-only-password")
@@ -441,12 +441,9 @@ async def test_phonefactor_sms_login_with_captcha(login_server, login_client):
 
     await login_client.get_captcha_challenge()
     await login_client.request_mfa_verification("onewaysms", "ABCD")
-    login_client.mfa_requested_at -= 200
-    with pytest.raises(auth.MfaCallTimeout):
+    freezer.tick(600)
+    with pytest.raises(auth.InvalidVerificationCode):
         await login_client.verify_mfa_code("000000")
-
-    await login_client.get_captcha_challenge()
-    await login_client.request_mfa_verification("onewaysms", "ABCD")
     tokens = await login_client.verify_mfa_code("123456")
     assert tokens["refresh_token"] == "test-refresh"
     assert login_server["exchanged"]

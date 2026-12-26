@@ -5,7 +5,6 @@ import hashlib
 import json
 import re
 import secrets
-import time
 from base64 import b64decode, urlsafe_b64encode
 from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 
@@ -90,7 +89,6 @@ class SubZeroLogin:
         self.captcha_challenge_id = ""
         self.captcha_image = ""
         self.captcha_region = ""
-        self.mfa_requested_at: float | None = None
         self.mfa_attempts = 0
 
     @property
@@ -286,7 +284,6 @@ class SubZeroLogin:
                 self.captcha_solved = not self.captcha_required
                 self.captcha_challenge_id = ""
                 self.captcha_image = ""
-                self.mfa_requested_at = time.monotonic()
                 self.mfa_attempts = 0
                 return
             if status == "448":
@@ -295,23 +292,13 @@ class SubZeroLogin:
         except KeyError, TypeError, ValueError:
             raise LoginError("Sub-Zero returned an invalid MFA verification response.") from None
 
-    def _mfa_verification_expired(self) -> bool:
+    def _mfa_retries_exhausted(self) -> bool:
         config = (self.settings.get("config") if isinstance(self.settings, dict) else None) or {}
         try:
             retry_limit = max(1, int(config.get("retryLimit", 3)))
         except TypeError, ValueError:
             retry_limit = 3
-        if self.mfa_attempts >= retry_limit:
-            return True
-        if self.mfa_requested_at is None:
-            return False
-        try:
-            poll_interval = max(0.0, int(config.get("pollIntervalInMilliseconds", 5000)) / 1000.0)
-            poll_limit = max(1, min(int(config.get("pollLimit", 20)), 20))
-            timeout = poll_interval * poll_limit or 100.0
-        except TypeError, ValueError:
-            timeout = 100.0
-        return (time.monotonic() - self.mfa_requested_at) >= timeout
+        return self.mfa_attempts >= retry_limit
 
     async def verify_mfa_code(self, verification_code: str) -> dict:
         code = verification_code.strip()
@@ -329,8 +316,10 @@ class SubZeroLogin:
             status = str(result.get("status", ""))
             if status == "449":
                 self.mfa_attempts += 1
-                if self._mfa_verification_expired():
-                    raise MfaCallTimeout("The verification code expired. Request a new code.")
+                if self._mfa_retries_exhausted():
+                    raise MfaCallTimeout(
+                        "The verification code was rejected too many times. Request a new code."
+                    )
                 raise InvalidVerificationCode("Sub-Zero did not accept the verification code.")
             if status != "200":
                 raise LoginError("Sub-Zero could not validate the verification code.")
