@@ -12,7 +12,7 @@ from homeassistant.util import dt as dt_util
 
 from custom_components.subzero.api import ApiError, ChannelOpened, RateLimited, StateUpdate
 from custom_components.subzero.fcm import FcmAlerts
-from tests.common import async_capture_events, async_fire_time_changed
+from tests.common import advance, async_capture_events, async_fire_time_changed
 from tests.test_fcm import message
 
 pytestmark = pytest.mark.usefixtures("enable_custom_integrations")
@@ -133,16 +133,12 @@ async def test_delayed_door_reminder_requires_a_successful_current_observation(
 async def test_channel_alert_then_missed_door_close(hass, freezer, loaded, monkeypatch, failure):
     """The reported workflow: a door alert, then the door closes and the channel never says so.
 
-    A reminder that reads status first never fires. A plain "open for 10 minutes"
-    trigger is repaired by follow-up and scheduled reads, except while the cloud
-    rate-limits status reads, when the sensor keeps its last value.
+    A plain "open for 10 minutes" trigger is repaired by follow-up and scheduled reads,
+    except while the cloud rate-limits status reads, when the sensor keeps its last value.
     """
     entry, client, updates, _, _ = loaded
     coordinator = entry.runtime_data.coordinators["test-fridge"]
     monkeypatch.setattr("custom_components.subzero.coordinator.random.uniform", lambda *_: 0)
-    device = dr.async_get(hass).async_get_device_by_identifier(
-        ("subzero", "test-fridge"), entry.entry_id
-    )
     notifications = async_capture_events(hass, "test_door_notification")
     assert await async_setup_component(
         hass,
@@ -164,7 +160,7 @@ async def test_channel_alert_then_missed_door_close(hass, freezer, loaded, monke
                     ],
                 },
                 {
-                    "alias": "Confirmed reminder",
+                    "alias": "Alert",
                     "triggers": [
                         {"trigger": "state", "entity_id": "event.kitchen_appliance_event"}
                     ],
@@ -177,14 +173,6 @@ async def test_channel_alert_then_missed_door_close(hass, freezer, loaded, monke
                     ],
                     "actions": [
                         {"event": "test_door_notification", "event_data": {"stage": "alert"}},
-                        {"delay": {"minutes": 10}},
-                        {"action": "subzero.read_status", "data": {"device_id": device.id}},
-                        {
-                            "condition": "state",
-                            "entity_id": "binary_sensor.kitchen_refrigerator_door",
-                            "state": "on",
-                        },
-                        {"event": "test_door_notification", "event_data": {"stage": "confirmed"}},
                     ],
                 },
             ]
@@ -192,23 +180,12 @@ async def test_channel_alert_then_missed_door_close(hass, freezer, loaded, monke
     )
     elapsed = 0
 
-    async def settle():
-        # The confirmed reminder sleeps in its delay, so block_till_done would never return.
-        for _ in range(5):
-            await asyncio.sleep(0)
-        if (task := coordinator._read_task) is not None and not task.done():
-            await asyncio.wait_for(asyncio.shield(task), 1)
-        for _ in range(5):
-            await asyncio.sleep(0)
-
-    async def advance(until):
+    async def advance_to(until):
         nonlocal elapsed
         while elapsed < until:
             step = min(10, until - elapsed)
             elapsed += step
-            freezer.tick(step)
-            async_fire_time_changed(hass, dt_util.utcnow())
-            await settle()
+            await advance(hass, freezer, step)
 
     def door():
         return hass.states.get("binary_sensor.kitchen_refrigerator_door").state
@@ -222,14 +199,14 @@ async def test_channel_alert_then_missed_door_close(hass, freezer, loaded, monke
     await hass.async_block_till_done()
     assert door() == "on"
     # Five minutes later the appliance raises its door alert, still through the channel.
-    await advance(300)
+    await advance_to(300)
     assert door() == "on"
     alert = {"notif_seq": 1, "notif_type": 101, "timestamp": dt_util.utcnow().isoformat()}
     await updates.put(StateUpdate({"ref_door_ajar": True, "notifs": [alert]}, full=False))
-    await settle()
+    await hass.async_block_till_done()
     assert stages() == ["alert"]
     # The door closes at 5:30, but the channel has gone quiet and never reports it.
-    await advance(330)
+    await advance_to(330)
     client.state.return_value["ref_door_ajar"] = False
     if failure == "failed_read":
         client.state.side_effect = ApiError("Status request failed")
@@ -237,24 +214,23 @@ async def test_channel_alert_then_missed_door_close(hass, freezer, loaded, monke
         client.state.side_effect = RateLimited(300)
     elif failure == "reconnect":
         await updates.put(ApiError("Sub-Zero's notification connection stopped responding."))
-        await settle()
+        await hass.async_block_till_done()
         assert door() == "on"
-    await advance(450)
+    await advance_to(450)
     if failure == "failed_read":
         client.state.side_effect = None
     elif failure == "reconnect":
         # The new connection reopens the channel and the appliance answers with a snapshot.
         await updates.put(StateUpdate(dict(client.state.return_value), full=True))
-        await settle()
-    await advance(590)
+        await hass.async_block_till_done()
+    await advance_to(590)
     if failure == "rate_limited":
         assert door() == "on"
         assert coordinator.confirmed_at < dt_util.utcnow() - timedelta(seconds=250)
     else:
         assert door() == "off"
-    await advance(630)
+    await advance_to(630)
     client.state.side_effect = None
-    await advance(1000)
+    await advance_to(1000)
     assert door() == "off"
     assert stages() == (["alert", "plain"] if failure == "rate_limited" else ["alert"])
-    assert hass.states.get("automation.confirmed_reminder").attributes["current"] == 0
