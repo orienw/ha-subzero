@@ -9,7 +9,7 @@ import voluptuous as vol
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import device_registry as dr
 
-from custom_components.subzero.api import ApiError, ApplianceOffline, RateLimited, token_state
+from custom_components.subzero.api import ApiError, ApplianceOffline, RateLimited
 from custom_components.subzero.auth import InvalidAuth
 from custom_components.subzero.const import DOMAIN
 from tests.common import MockConfigEntry
@@ -282,7 +282,38 @@ async def test_schedule_service_reaches_a_shared_appliance_through_a_loaded_acco
     cloud_appliance.client.set_ice_delay.assert_awaited_once_with("appliance", 7200, 0, False)
 
 
-@pytest.mark.logs_errors
+@pytest.fixture
+async def shared_accounts(hass, cloud_appliance, caplog):
+    """Track which loaded account tries to schedule a delay on the shared ice maker."""
+    first = cloud_appliance.entry
+    other = MockConfigEntry(
+        domain=DOMAIN,
+        version=first.version,
+        minor_version=first.minor_version,
+        title="Other account",
+        data=first.data,
+    )
+    other.add_to_hass(hass)
+    # Both accounts report the same appliance. HA ignores the second copy of its entities.
+    with caplog.filtering(lambda record: "does not generate unique IDs" not in record.getMessage()):
+        assert await hass.config_entries.async_setup(other.entry_id)
+        await hass.async_block_till_done()
+
+    entries = {"first": first, "second": other}
+    attempts = []
+    for name, entry in entries.items():
+        coordinator = entry.runtime_data.coordinators["appliance"]
+        original = coordinator.async_set_ice_delay
+
+        async def attempt(*args, name=name, original=original):
+            attempts.append(name)
+            await original(*args)
+
+        coordinator.async_set_ice_delay = attempt
+    yield entries, attempts
+    await hass.config_entries.async_unload(other.entry_id)
+
+
 @pytest.mark.parametrize(
     ("target", "broken", "tried", "error"),
     [
@@ -301,38 +332,15 @@ async def test_schedule_service_reaches_a_shared_appliance_through_a_loaded_acco
     ],
 )
 async def test_schedule_service_tries_the_devices_own_account_then_the_others(
-    hass, cloud_appliance, tokens, target, broken, tried, error
+    hass, cloud_appliance, shared_accounts, target, broken, tried, error
 ):
-    other = MockConfigEntry(
-        domain=DOMAIN,
-        version=2,
-        minor_version=3,
-        title="Other account",
-        data={
-            "tokens": token_state(tokens),
-            "devices": {"appliance": {"name": "Kitchen", "temperature_unit": "F"}},
-        },
-    )
-    other.add_to_hass(hass)
-    assert await hass.config_entries.async_setup(other.entry_id)
-    await hass.async_block_till_done()
-    entries = {"first": cloud_appliance.entry, "second": other}
-    coordinators = {
-        name: entry.runtime_data.coordinators["appliance"] for name, entry in entries.items()
-    }
-    attempts = []
-    for name, coordinator in coordinators.items():
-        if broken.get(name) == "unavailable":
+    entries, attempts = shared_accounts
+    for name, problem in broken.items():
+        coordinator = entries[name].runtime_data.coordinators["appliance"]
+        if problem == "unavailable":
             coordinator.last_update_success = False
-        elif broken.get(name) == "no delay settings":
+        elif problem == "no delay settings":
             del coordinator.data["delay_duration"]
-        original = coordinator.async_set_ice_delay
-
-        async def attempt(*args, name=name, original=original):
-            attempts.append(name)
-            await original(*args)
-
-        coordinator.async_set_ice_delay = attempt
     device = next(
         device
         for device in dr.async_entries_for_config_entry(
@@ -351,27 +359,13 @@ async def test_schedule_service_tries_the_devices_own_account_then_the_others(
         await request
         cloud_appliance.client.set_ice_delay.assert_awaited_once_with("appliance", 7200, 0, False)
     assert attempts == tried
-    await hass.config_entries.async_unload(other.entry_id)
 
 
-@pytest.mark.logs_errors
 @pytest.mark.parametrize("failure", ["failed_read", "incomplete_read", "after_write"])
 async def test_schedule_service_uses_another_account_only_before_sending(
-    hass, cloud_appliance, tokens, failure
+    hass, cloud_appliance, shared_accounts, failure
 ):
-    other = MockConfigEntry(
-        domain=DOMAIN,
-        version=2,
-        minor_version=3,
-        title="Other account",
-        data={
-            "tokens": token_state(tokens),
-            "devices": {"appliance": {"name": "Kitchen", "temperature_unit": "F"}},
-        },
-    )
-    other.add_to_hass(hass)
-    assert await hass.config_entries.async_setup(other.entry_id)
-    await hass.async_block_till_done()
+    _, attempts = shared_accounts
     own = cloud_appliance.coordinator
     stale_client = SimpleNamespace(
         push_connected=False,
@@ -386,41 +380,24 @@ async def test_schedule_service_uses_another_account_only_before_sending(
         stale_client.set_ice_delay.side_effect = ApiError("Write rejected")
     own.client = stale_client
     own.async_transport_error(ApiError("Stream disconnected"))
-    attempts = []
-    for name, coordinator in (
-        ("own", own),
-        ("other", other.runtime_data.coordinators["appliance"]),
-    ):
-        original = coordinator.async_set_ice_delay
-
-        async def attempt(*args, name=name, original=original):
-            attempts.append(name)
-            await original(*args)
-
-        coordinator.async_set_ice_delay = attempt
-    try:
-        request = hass.services.async_call(
-            DOMAIN,
-            "schedule_ice_delay",
-            {"device_id": cloud_appliance.device_id, "duration": 2},
-            blocking=True,
-        )
-        if failure == "after_write":
-            with pytest.raises(HomeAssistantError, match="Write rejected"):
-                await request
-            assert attempts == ["own"]
-            stale_client.set_ice_delay.assert_awaited_once_with("appliance", 7200, 0, False)
-            cloud_appliance.client.set_ice_delay.assert_not_awaited()
-        else:
+    request = hass.services.async_call(
+        DOMAIN,
+        "schedule_ice_delay",
+        {"device_id": cloud_appliance.device_id, "duration": 2},
+        blocking=True,
+    )
+    if failure == "after_write":
+        with pytest.raises(HomeAssistantError, match="Write rejected"):
             await request
-            assert attempts == ["own", "other"]
-            stale_client.set_ice_delay.assert_not_awaited()
-            cloud_appliance.client.set_ice_delay.assert_awaited_once_with(
-                "appliance", 7200, 0, False
-            )
-        stale_client.state.assert_awaited()
-    finally:
-        await hass.config_entries.async_unload(other.entry_id)
+        assert attempts == ["first"]
+        stale_client.set_ice_delay.assert_awaited_once_with("appliance", 7200, 0, False)
+        cloud_appliance.client.set_ice_delay.assert_not_awaited()
+    else:
+        await request
+        assert attempts == ["first", "second"]
+        stale_client.set_ice_delay.assert_not_awaited()
+        cloud_appliance.client.set_ice_delay.assert_awaited_once_with("appliance", 7200, 0, False)
+    stale_client.state.assert_awaited()
 
 
 async def test_schedule_service_rejects_an_unknown_device(hass, cloud_appliance):

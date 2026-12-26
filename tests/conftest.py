@@ -56,29 +56,21 @@ def no_swallowed_errors(request, caplog):
     """Fail a test in which the integration logged an exception, added an entity twice,
     or used Home Assistant in a way that it reports as deprecated.
 
-    All are logged and survived, so a test's own assertions can pass over them. A
-    test that logs an exception on purpose is marked `logs_errors`.
+    A test that injects an exception can allow its type with `logs_errors`.
     """
     yield
-    reported = [
-        record
-        for when in ("setup", "call", "teardown")
-        for record in caplog.get_records(when)
-        if record.name == "homeassistant.helpers.frame" and "'subzero'" in record.getMessage()
-    ]
-    assert not reported, reported[0].getMessage()
-    if request.node.get_closest_marker("logs_errors"):
-        return
-    swallowed = [
-        record
-        for record in caplog.get_records("call")
-        if record.levelno >= logging.ERROR
-        and (
-            (record.name.startswith("custom_components.subzero") and record.exc_info)
-            or "does not generate unique IDs" in record.getMessage()
-        )
-    ]
-    assert not swallowed, swallowed[0].getMessage()
+    allowed = request.node.get_closest_marker("logs_errors")
+    for when in ("setup", "call", "teardown"):
+        for record in caplog.get_records(when):
+            if record.name == "homeassistant.helpers.frame":
+                assert "'subzero'" not in record.getMessage(), record.getMessage()
+            if record.levelno < logging.ERROR:
+                continue
+            assert "does not generate unique IDs" not in record.getMessage(), record.getMessage()
+            if record.name.startswith("custom_components.subzero") and record.exc_info:
+                assert (
+                    when == "call" and allowed and record.exc_info[0] is allowed.kwargs["exception"]
+                ), record.getMessage()
 
 
 @pytest.fixture(autouse=True)
