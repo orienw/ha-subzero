@@ -48,6 +48,16 @@ from tests.test_ice_maker import ICE_STATE
 
 pytestmark = pytest.mark.usefixtures("enable_custom_integrations")
 
+fridge_only = pytest.mark.parametrize("device", ["fridge"], ids=[pytest.HIDDEN_PARAM])
+oven_only = pytest.mark.parametrize("device", ["oven"], ids=[pytest.HIDDEN_PARAM])
+dishwasher_only = pytest.mark.parametrize("device", ["dishwasher"], ids=[pytest.HIDDEN_PARAM])
+
+
+@pytest.fixture
+def device():
+    """Set up the whole account unless the test selects one device."""
+    return None
+
 
 @pytest.fixture
 def unit_system():
@@ -55,23 +65,9 @@ def unit_system():
 
 
 @pytest.fixture
-async def appliances(hass, tokens, request, unit_system):
+async def appliances(hass, tokens, request, unit_system, device):
     hass.config.units = unit_system
     unit = getattr(request, "param", "F")
-    entry = MockConfigEntry(
-        domain=DOMAIN,
-        version=2,
-        title="Account",
-        data={
-            "tokens": token_state(tokens),
-            "devices": {
-                "fridge": {"name": "Fridge", "temperature_unit": unit},
-                "oven": {"name": "Oven", "temperature_unit": unit},
-                "dishwasher": {"name": "Dishwasher", "temperature_unit": unit},
-            },
-        },
-    )
-    entry.add_to_hass(hass)
     states = {
         "fridge": {
             "appliance_model": "BI-36U",
@@ -150,6 +146,18 @@ async def appliances(hass, tokens, request, unit_system):
             "delay_start_timer_end_time": None,
         },
     }
+    if device is not None:
+        states = {device: states[device]}
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=2,
+        title="Account",
+        data={
+            "tokens": token_state(tokens),
+            "devices": {key: {"name": key.title(), "temperature_unit": unit} for key in states},
+        },
+    )
+    entry.add_to_hass(hass)
     updates = asyncio.Queue()
     # `zone` is the appliance's local time zone, when it reports times without an offset.
     behavior = {"accept": True, "push": True, "zone": None}
@@ -267,6 +275,7 @@ async def test_cloud_feature_discovery_does_not_send_controls(hass, appliances):
     appliances.client.set_property.assert_not_called()
 
 
+@fridge_only
 async def test_filter_percentages_and_display_temperatures_support_statistics(hass, appliances):
     keys = (
         "air_filter_pct_remaining",
@@ -284,6 +293,7 @@ async def test_filter_percentages_and_display_temperatures_support_statistics(ha
     )
 
 
+@fridge_only
 async def test_air_filter_reset_keeps_reported_life_until_it_changes(hass, appliances):
     entity_id = "button.fridge_reset_air_filter"
     assert hass.states.get(entity_id) is None
@@ -300,6 +310,7 @@ async def test_air_filter_reset_keeps_reported_life_until_it_changes(hass, appli
     assert hass.states.get(entity_id).state == "unavailable"
 
 
+@fridge_only
 async def test_cancelled_filter_reset_still_refreshes_status(hass, appliances):
     await appliances.update("fridge", {"air_filter_pct_remaining": 10})
     coordinator = appliances.entry.runtime_data.coordinators["fridge"]
@@ -325,6 +336,7 @@ async def test_cancelled_filter_reset_still_refreshes_status(hass, appliances):
     appliances.client.reset_air_filter.assert_awaited_once_with("fridge")
 
 
+@fridge_only
 @pytest.mark.parametrize("error", [ApiError("Reset rejected"), InvalidAuth("Sign in again")])
 async def test_air_filter_reset_reports_errors(hass, appliances, error):
     await appliances.update("fridge", {"air_filter_pct_remaining": 10})
@@ -364,6 +376,7 @@ async def test_offline_control_stops_after_one_request(appliances, command):
     client.retry_channel.assert_called_once_with(device)
 
 
+@fridge_only
 async def test_offline_control_error_wins_over_a_concurrent_snapshot(appliances):
     coordinator = appliances.entry.runtime_data.coordinators["fridge"]
 
@@ -379,6 +392,7 @@ async def test_offline_control_error_wins_over_a_concurrent_snapshot(appliances)
     assert not coordinator.last_update_success
 
 
+@fridge_only
 async def test_queued_air_filter_reset_rechecks_capability(appliances):
     await appliances.update("fridge", {"air_filter_pct_remaining": 10})
     coordinator = appliances.entry.runtime_data.coordinators["fridge"]
@@ -406,6 +420,7 @@ async def test_internal_dispenser_follows_reported_capability(hass, appliances):
     assert hass.states.get("switch.oven_internal_water_dispenser") is None
 
 
+@fridge_only
 async def test_extra_refrigeration_zones_follow_reported_properties(hass, appliances):
     await appliances.update(
         "fridge",
@@ -440,6 +455,7 @@ async def test_extra_refrigeration_zones_follow_reported_properties(hass, applia
         )
 
 
+@fridge_only
 @pytest.mark.parametrize("appliances", ["F", "C"], indirect=True)
 async def test_wine_display_temperatures_survive_snapshots_and_updates(hass, appliances):
     await appliances.update(
@@ -509,6 +525,7 @@ async def test_remote_start_consumes_remote_ready(hass, appliances, device, key,
     assert hass.states.get(entity_id).state == "unavailable"
 
 
+@oven_only
 async def test_newer_oven_series_start_with_the_app_write_sequence(hass, appliances):
     await appliances.update("oven", {"appliance_type": "17.15.1.3", "cav_remote_ready": True})
     await hass.services.async_call(
@@ -561,6 +578,7 @@ async def select_cooking_mode(hass, option):
     )
 
 
+@oven_only
 async def test_start_sends_the_mode_and_temperature_chosen_in_remote_ready(hass, appliances):
     # An idle oven in Remote Ready reports no mode or setpoint and drops a mode sent alone.
     await appliances.update("oven", IDLE_REMOTE_READY)
@@ -598,6 +616,7 @@ async def test_start_sends_the_mode_and_temperature_chosen_in_remote_ready(hass,
     assert appliances.entry.runtime_data.coordinators["oven"].start_settings == {}
 
 
+@oven_only
 async def test_start_at_a_temperature_checks_the_one_supplied(hass, appliances):
     await appliances.update("oven", IDLE_REMOTE_READY)
     with pytest.raises(ServiceValidationError, match="cooking mode"):
@@ -626,6 +645,7 @@ async def test_start_at_a_temperature_checks_the_one_supplied(hass, appliances):
     ]
 
 
+@oven_only
 @pytest.mark.parametrize("running", [True, False])
 async def test_turning_an_oven_off_with_a_temperature_sends_only_the_off(hass, appliances, running):
     if running:
@@ -653,6 +673,7 @@ async def test_turning_an_oven_off_with_a_temperature_sends_only_the_off(hass, a
     assert hass.states.get("climate.oven_upper_oven").state == "off"
 
 
+@oven_only
 async def test_settings_chosen_for_a_start_last_while_the_oven_stays_in_remote_ready(
     hass, appliances
 ):
@@ -678,6 +699,7 @@ async def test_settings_chosen_for_a_start_last_while_the_oven_stays_in_remote_r
     appliances.client.set_property.assert_not_called()
 
 
+@oven_only
 async def test_choosing_a_mode_leaves_a_reported_setpoint_that_suits_it(hass, appliances):
     await appliances.update("oven", {"appliance_type": "17.15.1.3", "cav_remote_ready": True})
     await select_cooking_mode(hass, "Roast")
@@ -696,6 +718,7 @@ async def test_choosing_a_mode_leaves_a_reported_setpoint_that_suits_it(hass, ap
     ]
 
 
+@oven_only
 async def test_start_stops_when_the_oven_drops_the_mode_before_power(hass, appliances):
     await appliances.update("oven", IDLE_REMOTE_READY)
     await select_cooking_mode(hass, "Convection")
@@ -726,6 +749,7 @@ async def test_start_stops_when_the_oven_drops_the_mode_before_power(hass, appli
     ]
 
 
+@oven_only
 async def test_start_does_not_resend_the_mode_once_remote_ready_ends(hass, appliances):
     await appliances.update("oven", IDLE_REMOTE_READY)
     await select_cooking_mode(hass, "Convection")
@@ -750,6 +774,7 @@ async def test_start_does_not_resend_the_mode_once_remote_ready_ends(hass, appli
     appliances.client.set_property.assert_awaited_once_with("oven", "cav_cook_mode", 8)
 
 
+@oven_only
 @pytest.mark.parametrize("gap", ["stream", "error", "failed refresh"])
 async def test_settings_chosen_for_a_start_do_not_outlast_a_gap_in_updates(hass, appliances, gap):
     # Remote Ready can end and return unseen while updates are missed.
@@ -782,6 +807,7 @@ async def test_settings_chosen_for_a_start_do_not_outlast_a_gap_in_updates(hass,
     assert coordinator.start_settings == {}
 
 
+@oven_only
 @pytest.mark.parametrize("gap", ["stream", "channel"])
 async def test_settings_for_a_start_cannot_be_chosen_while_updates_are_interrupted(
     hass, appliances, gap
@@ -805,6 +831,7 @@ async def test_settings_for_a_start_cannot_be_chosen_while_updates_are_interrupt
         assert coordinator.start_settings == {"cav_cook_mode": 8, "cav_set_temp": 325}
 
 
+@oven_only
 @pytest.mark.parametrize(
     ("prefix", "entity_id"),
     [
@@ -843,6 +870,7 @@ async def test_probe_target_requires_connected_probe_and_ready_cavity(
     assert appliances.client.set_property.await_count == 3
 
 
+@oven_only
 async def test_lower_oven_controls_leave_the_upper_oven_alone(hass, appliances):
     await appliances.update("oven", {"cav2_remote_ready": True})
     await hass.services.async_call(
@@ -887,6 +915,7 @@ async def test_lower_oven_controls_leave_the_upper_oven_alone(hass, appliances):
     assert appliances.states["oven"]["cav_cook_mode"] == 1
 
 
+@oven_only
 @pytest.mark.parametrize(
     ("properties", "key", "value", "message"),
     [
@@ -944,6 +973,7 @@ async def test_oven_interlocks_apply_below_the_entity_layer(
     appliances.client.set_property.assert_not_called()
 
 
+@oven_only
 @pytest.mark.parametrize("type_id", ["1.4.2.1", "1.15.1.5"])
 async def test_ovens_without_knobs_ignore_the_mode_change_flag(appliances, type_id):
     await appliances.update(
@@ -955,6 +985,7 @@ async def test_ovens_without_knobs_ignore_the_mode_change_flag(appliances, type_
     appliances.client.set_property.assert_awaited_once_with("oven", "cav_cook_mode", 2)
 
 
+@oven_only
 async def test_unsupported_cooking_mode_still_allows_turning_off(hass, appliances):
     assert "Eco" not in hass.states.get("select.oven_upper_oven_cooking_mode").attributes["options"]
     await appliances.update("oven", {"cav_cook_mode": 13, "cav_unit_on": True})
@@ -966,6 +997,7 @@ async def test_unsupported_cooking_mode_still_allows_turning_off(hass, appliance
     appliances.client.set_property.assert_awaited_once_with("oven", "cav_unit_on", False)
 
 
+@oven_only
 @pytest.mark.parametrize(
     ("type_id", "entity_id", "options"),
     [
@@ -996,6 +1028,7 @@ async def test_cooking_modes_follow_series_and_cavity(
     assert hass.states.get(entity_id).attributes["options"] == ["Off", "Bake", "Roast", *options]
 
 
+@oven_only
 async def test_reported_cooking_mode_stays_listed_but_others_are_refused(hass, appliances):
     entity_id = "select.oven_upper_oven_cooking_mode"
     await appliances.update("oven", {"appliance_type": "1.15.1.3", "cav_cook_mode": 5})
@@ -1012,6 +1045,7 @@ async def test_reported_cooking_mode_stays_listed_but_others_are_refused(hass, a
     appliances.client.set_property.assert_not_awaited()
 
 
+@oven_only
 async def test_queued_cooking_mode_rechecks_the_offered_modes(hass, appliances):
     entity_id = "select.oven_upper_oven_cooking_mode"
     await appliances.update(
@@ -1038,6 +1072,7 @@ async def test_queued_cooking_mode_rechecks_the_offered_modes(hass, appliances):
     appliances.client.set_property.assert_awaited_once_with("oven", "cav_cook_mode", 1)
 
 
+@oven_only
 @pytest.mark.parametrize(
     ("type_id", "mode", "bounds"),
     [
@@ -1075,6 +1110,7 @@ async def test_oven_temperature_limits_follow_series_and_mode(
     assert appliances.client.set_property.await_count == 2
 
 
+@oven_only
 @pytest.mark.parametrize(("series", "mode"), [(3, 12), (4, 5), (8, 5), (15, 5), (4, 3), (4, 0)])
 async def test_nonadjustable_oven_modes_keep_power_controls(hass, appliances, series, mode):
     await appliances.update(
@@ -1093,6 +1129,7 @@ async def test_nonadjustable_oven_modes_keep_power_controls(hass, appliances, se
     appliances.client.set_property.assert_awaited_once_with("oven", "cav_unit_on", False)
 
 
+@oven_only
 async def test_queued_start_rechecks_remote_ready(appliances):
     await appliances.update("oven", {"cav_remote_ready": True})
     coordinator = appliances.entry.runtime_data.coordinators["oven"]
@@ -1104,6 +1141,7 @@ async def test_queued_start_rechecks_remote_ready(appliances):
     appliances.client.set_property.assert_not_called()
 
 
+@oven_only
 @pytest.mark.parametrize(
     ("domain", "entity_id", "key", "requests"),
     [
@@ -1165,6 +1203,7 @@ async def test_command_after_a_cancelled_one_reads_state_first(
     assert appliances.client.state.await_count == reads + 1
 
 
+@oven_only
 @pytest.mark.parametrize(
     "temperature,changed,writes",
     [
@@ -1215,6 +1254,7 @@ async def test_start_retry_rechecks_interlocks(appliances, device, key, ready, c
     appliances.client.set_property.assert_awaited_once_with(device, key, True)
 
 
+@oven_only
 @pytest.mark.parametrize("appliances", [None], indirect=True)
 async def test_forced_retry_validates_a_value_that_no_longer_matches(appliances):
     await appliances.update("oven", {"cav_remote_ready": True})
@@ -1231,6 +1271,7 @@ async def test_forced_retry_validates_a_value_that_no_longer_matches(appliances)
     appliances.client.set_property.assert_awaited_once_with("oven", "cav_set_temp", 350)
 
 
+@oven_only
 async def test_turning_off_an_armed_idle_oven_cancels_remote_ready(hass, appliances):
     await appliances.update("oven", {"cav_remote_ready": True})
     assert hass.states.get("climate.oven_upper_oven").state == "off"
@@ -1241,6 +1282,7 @@ async def test_turning_off_an_armed_idle_oven_cancels_remote_ready(hass, applian
     assert appliances.states["oven"]["cav_remote_ready"] is False
 
 
+@oven_only
 async def test_off_ack_without_canceling_remote_ready_is_not_success(hass, appliances):
     await appliances.update("oven", {"cav_remote_ready": True})
     appliances.behavior["accept"] = False
@@ -1252,6 +1294,7 @@ async def test_off_ack_without_canceling_remote_ready_is_not_success(hass, appli
     assert appliances.client.set_property.await_count == 3
 
 
+@oven_only
 @pytest.mark.parametrize(
     ("key", "entity_id"),
     [
@@ -1279,6 +1322,7 @@ async def test_timer_duration_is_confirmed_from_timer_state(hass, appliances, ke
     assert appliances.client.state.await_count == reads + (0 if push else 4)
 
 
+@oven_only
 @pytest.mark.parametrize(
     ("prefix", "entity_id"),
     [
@@ -1295,6 +1339,7 @@ async def test_zero_clears_a_finished_timer(hass, appliances, prefix, entity_id)
     appliances.client.set_property.assert_awaited_once_with("oven", f"{prefix}_duration", 0)
 
 
+@oven_only
 async def test_zero_sends_nothing_to_an_idle_timer_with_no_completion_value(hass, appliances):
     await appliances.update("oven", {"kitchen_timer_complete": None})
     await hass.services.async_call(
@@ -1307,6 +1352,7 @@ async def test_zero_sends_nothing_to_an_idle_timer_with_no_completion_value(hass
 
 
 # A Wolf M series oven reports a finished timer active until it is dismissed.
+@oven_only
 @pytest.mark.parametrize("active", [True, False])
 @pytest.mark.parametrize(("prefix", "suffix"), [("kitchen_timer", "_1"), ("kitchen_timer2", "_2")])
 async def test_dismiss_button_clears_a_finished_timer(hass, appliances, prefix, suffix, active):
@@ -1321,6 +1367,7 @@ async def test_dismiss_button_clears_a_finished_timer(hass, appliances, prefix, 
     assert hass.states.get(entity_id).state == "unavailable"
 
 
+@oven_only
 @pytest.mark.parametrize(
     ("now", "end", "minutes", "next_tick"),
     [
@@ -1343,6 +1390,7 @@ async def test_countdown_follows_elapsed_time_across_daylight_saving(
     assert track.call_args.args[2] == datetime.fromisoformat(next_tick)
 
 
+@oven_only
 @pytest.mark.parametrize(("prefix", "suffix"), [("kitchen_timer", "_1"), ("kitchen_timer2", "_2")])
 async def test_dismiss_button_stops_a_running_timer(hass, appliances, prefix, suffix):
     await hass.services.async_call(
@@ -1364,6 +1412,7 @@ async def test_dismiss_button_stops_a_running_timer(hass, appliances, prefix, su
     assert hass.states.get(f"button.oven_dismiss_kitchen_timer{suffix}").state == "unavailable"
 
 
+@oven_only
 async def test_queued_timer_dismiss_spares_a_restarted_timer(hass, appliances):
     await appliances.update("oven", {"kitchen_timer_active": False, "kitchen_timer_complete": True})
     coordinator = appliances.entry.runtime_data.coordinators["oven"]
@@ -1387,6 +1436,7 @@ async def test_queued_timer_dismiss_spares_a_restarted_timer(hass, appliances):
     appliances.client.set_property.assert_awaited_once_with("oven", "kitchen_timer_duration", 5)
 
 
+@oven_only
 @pytest.mark.parametrize(
     ("domain", "service", "data"),
     [
@@ -1403,6 +1453,7 @@ async def test_failed_timer_dismiss_is_not_success(hass, appliances, domain, ser
     assert appliances.client.set_property.await_count == 3
 
 
+@oven_only
 @pytest.mark.parametrize(
     ("domain", "service", "data", "prefix", "suffix"),
     [
@@ -1434,6 +1485,7 @@ async def test_acknowledged_dismiss_must_clear_the_finished_timer(
     assert appliances.client.set_property.await_count == 3
 
 
+@fridge_only
 @pytest.mark.parametrize("status", [401, 403])
 async def test_a_refused_control_fails_at_once_without_a_sign_in_prompt(hass, appliances, status):
     appliances.client.set_property.side_effect = ApiError(
@@ -1478,6 +1530,7 @@ async def test_unanswered_resend_is_not_success(hass, appliances, device, update
     assert hass.states.get(entity_id).state != "unavailable"
 
 
+@oven_only
 async def test_resend_answered_on_retry_succeeds(hass, appliances):
     await appliances.update("oven", {"kitchen_timer_active": False, "kitchen_timer_complete": True})
     original = appliances.client.set_property.side_effect
@@ -1495,6 +1548,7 @@ async def test_resend_answered_on_retry_succeeds(hass, appliances):
     assert hass.states.get("binary_sensor.oven_kitchen_timer_1_complete").state == "off"
 
 
+@oven_only
 async def test_answered_resend_confirms_after_the_push_wait(hass, appliances, monkeypatch):
     monkeypatch.setattr("custom_components.subzero.coordinator.CONTROL_PUSH_TIMEOUT", 5)
     data = {"entity_id": "number.oven_kitchen_timer_1_duration", "value": 15}
@@ -1514,6 +1568,7 @@ async def test_answered_resend_confirms_after_the_push_wait(hass, appliances, mo
     assert appliances.client.set_property.await_count == 3
 
 
+@oven_only
 async def test_unanswered_start_resend_stops_the_start(hass, appliances):
     await appliances.update(
         "oven",
@@ -1536,6 +1591,7 @@ async def test_unanswered_start_resend_stops_the_start(hass, appliances):
 
 # Without a usable start time, a running timer that ends within about a minute of the
 # requested end looks like the requested one.
+@oven_only
 @pytest.mark.parametrize("previous_minutes", [17, 45])
 async def test_timer_ack_without_correct_end_time_is_not_success(
     hass, appliances, previous_minutes
@@ -1562,6 +1618,7 @@ async def test_timer_ack_without_correct_end_time_is_not_success(
     assert appliances.client.set_property.await_count == 3
 
 
+@oven_only
 @pytest.mark.parametrize("push", [True, False])
 async def test_timer_restarts_are_confirmed(hass, appliances, push):
     appliances.behavior["push"] = push
@@ -1583,6 +1640,7 @@ async def test_timer_restarts_are_confirmed(hass, appliances, push):
     assert appliances.client.set_property.await_count == 3
 
 
+@oven_only
 @pytest.mark.parametrize("outcome", ["restarted", "unchanged", "stopped"])
 async def test_unrelated_update_does_not_confirm_a_timer_restart(hass, appliances, outcome):
     entity_id = "number.oven_kitchen_timer_1_duration"
@@ -1614,6 +1672,7 @@ async def test_unrelated_update_does_not_confirm_a_timer_restart(hass, appliance
         assert hass.states.get(entity_id).state == "15"
 
 
+@oven_only
 async def test_timer_end_in_another_format_does_not_confirm_a_restart(hass, freezer, appliances):
     # In the hour that repeats when clocks fall back, Python never finds a local time
     # equal to the same moment in another zone.
@@ -1640,6 +1699,7 @@ async def test_timer_end_in_another_format_does_not_confirm_a_restart(hass, free
     assert appliances.client.state.await_count == 1
 
 
+@oven_only
 @pytest.mark.parametrize("failure", ["rate_limited", "disconnected"])
 async def test_failed_read_does_not_confirm_a_timer_restart(hass, appliances, failure):
     coordinator = appliances.entry.runtime_data.coordinators["oven"]
@@ -1660,6 +1720,7 @@ async def test_failed_read_does_not_confirm_a_timer_restart(hass, appliances, fa
     client.set_property.assert_awaited_once_with("oven", "kitchen_timer_duration", 15)
 
 
+@oven_only
 @pytest.mark.parametrize("problem", ["disconnected", "rejected"])
 async def test_new_timer_end_confirms_a_restart_without_a_read(hass, appliances, problem):
     data = {"entity_id": "number.oven_kitchen_timer_1_duration", "value": 15}
@@ -1684,6 +1745,7 @@ async def test_new_timer_end_confirms_a_restart_without_a_read(hass, appliances,
     client.state.assert_not_awaited()
 
 
+@oven_only
 async def test_one_read_confirms_a_timer_restart_after_a_disconnect(hass, appliances):
     data = {"entity_id": "number.oven_kitchen_timer_1_duration", "value": 15}
     await hass.services.async_call("number", "set_value", data, blocking=True)
@@ -1702,6 +1764,7 @@ async def test_one_read_confirms_a_timer_restart_after_a_disconnect(hass, applia
     assert client.state.await_count == 1
 
 
+@oven_only
 async def test_rejected_timer_write_is_not_confirmed_by_a_late_restart(hass, appliances):
     entity_id = "number.oven_kitchen_timer_1_duration"
     started = dt_util.utcnow() - timedelta(minutes=3)
@@ -1724,6 +1787,7 @@ async def test_rejected_timer_write_is_not_confirmed_by_a_late_restart(hass, app
     assert appliances.client.set_property.await_count == 3
 
 
+@oven_only
 async def test_timer_times_without_an_offset_follow_the_pushed_clock(hass, appliances):
     # The appliance keeps local time three hours ahead of Home Assistant's time zone.
     zone = timezone(dt_util.now().utcoffset() + timedelta(hours=3))
@@ -1745,6 +1809,7 @@ async def test_timer_times_without_an_offset_follow_the_pushed_clock(hass, appli
     assert appliances.client.set_property.await_count == 4
 
 
+@oven_only
 @pytest.mark.parametrize(("prefix", "suffix"), [("kitchen_timer", "_1"), ("kitchen_timer2", "_2")])
 async def test_running_timer_counts_down_from_its_end(hass, freezer, appliances, prefix, suffix):
     duration = f"number.oven_kitchen_timer{suffix}_duration"
@@ -1806,6 +1871,7 @@ async def test_invalid_new_control_values_never_reach_cloud(appliances, device, 
     appliances.client.set_property.assert_not_called()
 
 
+@dishwasher_only
 @pytest.mark.parametrize("status", [0, 1])
 async def test_dishwasher_cycle_selection_does_not_start_a_wash(hass, appliances, status):
     await appliances.update("dishwasher", {"wash_cycle": 0, "wash_status": status})
@@ -1821,6 +1887,7 @@ async def test_dishwasher_cycle_selection_does_not_start_a_wash(hass, appliances
     assert appliances.states["dishwasher"]["wash_cycle_on"] is False
 
 
+@dishwasher_only
 @pytest.mark.parametrize("status", [2, 3, 4, 5, 6, 7, 8, None, True])
 async def test_dishwasher_cycle_change_requires_idle_status(hass, appliances, status):
     await appliances.update("dishwasher", {"wash_status": status})
@@ -1832,6 +1899,7 @@ async def test_dishwasher_cycle_change_requires_idle_status(hass, appliances, st
     appliances.client.set_property.assert_not_awaited()
 
 
+@dishwasher_only
 @pytest.mark.parametrize("accept", [True, False])
 async def test_dishwasher_cancel_needs_confirmation_but_not_remote_ready(hass, appliances, accept):
     entity_id = "button.dishwasher_cancel_wash_cycle"
@@ -1856,6 +1924,7 @@ async def test_dishwasher_cancel_needs_confirmation_but_not_remote_ready(hass, a
     ] * (1 if accept else 3)
 
 
+@dishwasher_only
 @pytest.mark.parametrize("confirmation", ["push", "read", "never"])
 async def test_delayed_wash_cancel_requires_the_delay_to_end(hass, appliances, confirmation):
     await appliances.update(
@@ -1897,6 +1966,7 @@ async def test_delayed_wash_cancel_requires_the_delay_to_end(hass, appliances, c
         assert appliances.client.state.await_count == reads + 1
 
 
+@dishwasher_only
 @pytest.mark.parametrize("remote_ready", [True, False])
 @pytest.mark.parametrize("presses", [1, 2])
 async def test_delayed_wash_start_is_confirmed_by_its_delay_and_sent_once(
@@ -1931,6 +2001,7 @@ async def test_delayed_wash_start_is_confirmed_by_its_delay_and_sent_once(
     assert hass.states.get(entity_id).state == "unavailable"
 
 
+@dishwasher_only
 async def test_dishwasher_cancel_follows_wash_status(hass, appliances):
     entity_id = "button.dishwasher_cancel_wash_cycle"
     for status in (0, 6):
@@ -1944,6 +2015,7 @@ async def test_dishwasher_cancel_follows_wash_status(hass, appliances):
     assert hass.states.get(entity_id).state == "unavailable"
 
 
+@dishwasher_only
 @pytest.mark.parametrize("status", [5, 7])
 async def test_failed_cancel_is_not_confirmed_by_a_cycle_already_off(hass, appliances, status):
     entity_id = "button.dishwasher_cancel_wash_cycle"
@@ -1958,6 +2030,7 @@ async def test_failed_cancel_is_not_confirmed_by_a_cycle_already_off(hass, appli
     assert hass.states.get(entity_id).state != "unavailable"
 
 
+@dishwasher_only
 async def test_queued_cancel_rechecks_the_wash_status(appliances):
     await appliances.update("dishwasher", {"wash_cycle_on": True, "wash_status": 2})
     coordinator = appliances.entry.runtime_data.coordinators["dishwasher"]
@@ -1990,6 +2063,7 @@ async def test_dishwasher_modes_follow_capability_and_block_start_in_sabbath(has
     assert hass.states.get("select.oven_mode") is None
 
 
+@dishwasher_only
 @pytest.mark.parametrize(
     ("properties", "value"),
     [
@@ -2028,6 +2102,7 @@ async def test_sabbath_status_combines_boolean_and_special_mode(hass, appliances
     appliances.client.set_property.assert_not_awaited()
 
 
+@dishwasher_only
 async def test_dishwasher_delay_start_then_completion_updates(hass, appliances):
     await hass.services.async_call(
         "select",
@@ -2053,6 +2128,7 @@ async def test_dishwasher_delay_start_then_completion_updates(hass, appliances):
     assert hass.states.get("binary_sensor.dishwasher_rinse_aid_low").state == "on"
 
 
+@dishwasher_only
 async def test_dishwasher_pending_delayed_and_error_states(hass, appliances):
     for code, label in (
         (1, "Start pending"),
@@ -2065,6 +2141,7 @@ async def test_dishwasher_pending_delayed_and_error_states(hass, appliances):
         assert hass.states.get("sensor.dishwasher_wash_status").state == label
 
 
+@oven_only
 async def test_gourmet_programs_are_discovered_from_reported_recipe_codes(hass, appliances):
     upper = "sensor.oven_upper_oven_gourmet_program"
     lower = "sensor.oven_lower_oven_gourmet_program"
@@ -2093,12 +2170,14 @@ async def test_gourmet_programs_are_discovered_from_reported_recipe_codes(hass, 
     appliances.client.set_property.assert_not_awaited()
 
 
+@oven_only
 @pytest.mark.parametrize("value", [True, "45", 45.0, None, -1, 80])
 async def test_unrecognized_gourmet_recipe_codes_are_unknown(hass, appliances, value):
     await appliances.update("oven", {"cav_gourmet_recipe": value})
     assert hass.states.get("sensor.oven_upper_oven_gourmet_program").state == "unknown"
 
 
+@oven_only
 async def test_oven_probe_and_timer_warnings_become_binary_sensors(hass, appliances):
     warnings = {
         "cav_probe_within_10deg": (
@@ -2153,6 +2232,7 @@ async def test_appliance_without_a_status_keeps_its_device_details(hass, applian
     assert oven() == ("Wolf", "DO30PM")
 
 
+@oven_only
 async def test_coordinators_are_named_for_their_appliance(appliances):
     account = appliances.entry.runtime_data
     assert account.coordinators["oven"].name == "subzero Oven"
@@ -2170,6 +2250,7 @@ async def test_unknown_enum_values_do_not_become_known_modes(hass, appliances):
     assert hass.states.get("select.oven_upper_oven_cooking_mode").state == "unavailable"
 
 
+@fridge_only
 async def test_naive_timestamps_use_the_pushed_clock_zone(hass, appliances):
     coordinator = appliances.entry.runtime_data.coordinators["fridge"]
     local = datetime(2026, 9, 5, 10, tzinfo=dt_util.get_default_time_zone())
@@ -2194,6 +2275,7 @@ async def device_diagnostics(hass, entry, device_id):
     return await async_get_device_diagnostics(hass, entry, device)
 
 
+@fridge_only
 async def test_times_at_the_edge_of_the_supported_years_are_ignored(hass, appliances):
     await appliances.update("fridge", {"time": "2026-09-05T11:00:00-04:00"})
     # Each would fall before year 1 in Home Assistant's zone or in UTC.
@@ -2217,6 +2299,7 @@ async def test_invalid_targets_make_climate_unavailable(hass, appliances, value)
     appliances.client.set_property.assert_not_awaited()
 
 
+@fridge_only
 async def test_max_ice_keeps_freezer_temperatures_visible_but_blocks_changes(hass, appliances):
     await appliances.update("fridge", {"max_ice_on": True, "frz_display_temp": -2})
     freezer = hass.states.get("climate.fridge_freezer")
@@ -2242,6 +2325,7 @@ async def test_max_ice_keeps_freezer_temperatures_visible_but_blocks_changes(has
     appliances.client.set_property.assert_awaited_once_with("fridge", "frz_set_temp", 1)
 
 
+@fridge_only
 @pytest.mark.parametrize("value", [None, 1])
 async def test_unknown_max_ice_disables_freezer_controls(hass, appliances, value):
     await appliances.update("fridge", {"max_ice_on": value})
@@ -2280,6 +2364,7 @@ async def test_unknown_units_omit_temperature_entities(hass, appliances):
     assert hass.states.get("switch.dishwasher_heated_dry").state == "off"
 
 
+@oven_only
 @pytest.mark.parametrize("appliances", ["F", "C"], indirect=True)
 async def test_climate_writes_convert_celsius_to_fahrenheit(hass, appliances):
     hass.config.units = METRIC_SYSTEM
@@ -2365,6 +2450,7 @@ async def test_diagnostics_omit_private_values(hass, appliances):
     assert appliances.client.state.await_count == 3
 
 
+@fridge_only
 async def test_diagnostics_list_unrecognized_keys_without_values(hass, appliances):
     coordinator = appliances.entry.runtime_data.coordinators["fridge"]
     appliances.states["fridge"]["new_read_feature"] = {"private_nested_key": "private-read-value"}
@@ -2394,6 +2480,7 @@ async def test_diagnostics_list_unrecognized_keys_without_values(hass, appliance
         assert private not in encoded
 
 
+@oven_only
 async def test_every_setup_removes_retired_entities(hass, appliances):
     entry = appliances.entry
     registry = er.async_get(hass)
@@ -2485,6 +2572,7 @@ async def test_minor_upgrade_removes_only_retired_entities(hass, appliances):
     assert hass.states.get(mode.entity_id).state == "off"
 
 
+@fridge_only
 @pytest.mark.parametrize("minor_version", [1, 2])
 @pytest.mark.parametrize(
     "disabled_by",
@@ -2531,6 +2619,7 @@ async def test_upgrade_retires_only_accent_light_number(
     appliances.client.set_property.assert_not_called()
 
 
+@fridge_only
 @pytest.mark.parametrize(
     ("type_id", "high"),
     [(None, 130), ("17.11.2.3", 130), ("17.1.1.1", 70), ("17.5.1.1", 70), ("7.1.1", 70)],
@@ -2553,6 +2642,7 @@ async def test_accent_light_uses_reported_series(hass, appliances, type_id, high
         assert hass.states.get(entity_id).state == option
 
 
+@fridge_only
 async def test_accent_light_accepts_both_reported_encodings(hass, appliances):
     await appliances.update("fridge", {"appliance_type": "17.1.1.1", "accent_light_level": 30})
     assert hass.states.get("select.fridge_accent_light").state == "Low"
@@ -2604,6 +2694,7 @@ async def test_live_reporting_mode_updates_during_transport_grace(
     assert hass.states.get(entity_id).state == "Disconnected"
 
 
+@fridge_only
 async def test_uptime_sensor_reports_seconds(appliances):
     coordinator = appliances.entry.runtime_data.coordinators["fridge"]
     uptime = SubZeroSensor(coordinator, next(d for d in SENSOR_DESCRIPTIONS if d.key == "uptime"))
@@ -2633,6 +2724,7 @@ def test_uptime_reads_values_cut_to_eight_characters(value, expected):
     assert uptime_seconds(value) == expected
 
 
+@fridge_only
 async def test_diagnostics_count_push_updates(hass, appliances):
     initial = {
         "snapshots": 0,
@@ -2671,6 +2763,7 @@ async def test_device_diagnostics_select_only_the_requested_appliance(hass, appl
     assert appliances.client.state.await_count == 3
 
 
+@fridge_only
 @pytest.mark.parametrize("code", [105, 217, 305, 400])
 async def test_active_faults_refresh_once_for_new_alerts(hass, freezer, appliances, code):
     faults = appliances.client.appliance_faults
@@ -2688,6 +2781,7 @@ async def test_active_faults_refresh_once_for_new_alerts(hass, freezer, applianc
     faults.assert_awaited_once_with("fridge")
 
 
+@dishwasher_only
 @pytest.mark.parametrize("disable_polling", [False, True])
 async def test_service_required_changes_refresh_faults(hass, freezer, appliances, disable_polling):
     faults = appliances.client.appliance_faults
@@ -2703,6 +2797,7 @@ async def test_service_required_changes_refresh_faults(hass, freezer, appliances
         assert faults.await_args_list == ([] if disable_polling else [call("dishwasher")] * reads)
 
 
+@dishwasher_only
 @pytest.mark.parametrize("change", ["alert", "service_required"])
 async def test_fault_changes_during_a_slow_refresh_are_read_again(
     hass, freezer, appliances, change
@@ -2740,6 +2835,7 @@ async def test_fault_changes_during_a_slow_refresh_are_read_again(
     assert faults.await_count == 2
 
 
+@fridge_only
 async def test_active_faults_sensor_counts_active_records_and_caches_metadata(hass, appliances):
     created = "2026-03-01T12:00:00+00:00"
     await appliances.update("fridge", {"appliance_type": "17.15.1.3"})
@@ -2778,6 +2874,7 @@ async def test_active_faults_sensor_counts_active_records_and_caches_metadata(ha
     ]
 
 
+@fridge_only
 @pytest.mark.parametrize(
     "error", [ApiError("Disconnected"), ApiError("Sub-Zero returned HTTP 401.", status=401)]
 )
@@ -2802,6 +2899,7 @@ async def test_active_faults_sensor_distinguishes_fetch_failure_from_an_empty_li
     assert state.attributes["faults"] == []
 
 
+@fridge_only
 async def test_fault_metadata_uses_the_appliance_series_name(hass, appliances):
     created = "2026-03-01T12:00:00+00:00"
     appliances.client.appliance_faults = AsyncMock(
@@ -2820,6 +2918,7 @@ async def test_fault_metadata_uses_the_appliance_series_name(hass, appliances):
     appliances.client.fault_metadata.assert_not_awaited()
 
 
+@fridge_only
 async def test_fault_metadata_is_retried_after_a_failed_lookup(hass, appliances):
     created = "2026-03-01T12:00:00+00:00"
     await appliances.update("fridge", {"appliance_type": "17.15.1.3"})
@@ -2843,6 +2942,7 @@ async def test_fault_metadata_is_retried_after_a_failed_lookup(hass, appliances)
     ]
 
 
+@fridge_only
 async def test_diagnostics_include_faults_without_identifiers(hass, appliances):
     created = "2026-03-01T12:00:00+00:00"
     appliances.client.appliance_faults = AsyncMock(
@@ -2868,6 +2968,7 @@ async def test_diagnostics_include_faults_without_identifiers(hass, appliances):
         assert "deviceId" not in item
 
 
+@dishwasher_only
 @pytest.mark.parametrize("door", [True, 1, None])
 async def test_dishwasher_start_requires_a_closed_reported_door(appliances, door):
     await appliances.update("dishwasher", {"remote_ready": True, "door_ajar": door})
@@ -2878,6 +2979,7 @@ async def test_dishwasher_start_requires_a_closed_reported_door(appliances, door
     appliances.client.set_property.assert_not_called()
 
 
+@oven_only
 async def test_timer_complete_is_written_before_timer_active(hass, appliances):
     """Entities write state in registration order, which same-update automations observe."""
     assert await async_setup_component(
@@ -2910,6 +3012,7 @@ async def test_timer_complete_is_written_before_timer_active(hass, appliances):
     assert len(events) == 1
 
 
+@fridge_only
 async def test_null_setpoint_disables_controls_but_not_the_sensor(hass, appliances):
     await appliances.update("fridge", {"ref_set_temp": None})
     assert hass.states.get("climate.fridge_refrigerator").state == "unavailable"
@@ -2917,6 +3020,7 @@ async def test_null_setpoint_disables_controls_but_not_the_sensor(hass, applianc
     assert hass.states.get("sensor.fridge_refrigerator_setpoint").state == "unknown"
 
 
+@oven_only
 @pytest.mark.parametrize(
     ("appliances", "update", "message"),
     [
@@ -2968,6 +3072,7 @@ async def test_celsius_setpoints_show_tenths_and_round_to_the_nearest_setpoint(h
     appliances.client.set_property.assert_awaited_once_with("fridge", "ref_set_temp", 36)
 
 
+@fridge_only
 async def test_a_celsius_setpoint_number_on_a_fahrenheit_system_shows_tenths(hass, appliances):
     entity_id = "number.fridge_refrigerator_setpoint"
     er.async_get(hass).async_update_entity_options(
@@ -2977,6 +3082,7 @@ async def test_a_celsius_setpoint_number_on_a_fahrenheit_system_shows_tenths(has
     assert hass.states.get(entity_id).state == "3.3"
 
 
+@fridge_only
 @pytest.mark.parametrize("unit_system", [METRIC_SYSTEM])
 async def test_climate_accepts_the_celsius_range_ends_it_shows(hass, appliances):
     fridge = hass.states.get("climate.fridge_refrigerator")
@@ -2991,6 +3097,7 @@ async def test_climate_accepts_the_celsius_range_ends_it_shows(hass, appliances)
         appliances.client.set_property.assert_awaited_with("fridge", "ref_set_temp", expected)
 
 
+@oven_only
 async def test_running_kitchen_timer_without_an_end_time_shows_its_duration(hass, appliances):
     await appliances.update(
         "oven",
@@ -3003,6 +3110,7 @@ async def test_running_kitchen_timer_without_an_end_time_shows_its_duration(hass
     assert hass.states.get("number.oven_kitchen_timer_1_duration").state == "10"
 
 
+@oven_only
 async def test_kitchen_timer_past_its_end_time_schedules_no_countdown(
     hass, appliances, monkeypatch
 ):

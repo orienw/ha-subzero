@@ -23,27 +23,22 @@ from tests.common import MockConfigEntry, advance, setup_channel_events
 
 pytestmark = pytest.mark.usefixtures("enable_custom_integrations")
 
+all_appliances = pytest.mark.parametrize(
+    "include_other_appliances", [True], ids=[pytest.HIDDEN_PARAM]
+)
+
 
 @pytest.fixture
-async def controls(hass, tokens, request):
+def include_other_appliances():
+    return False
+
+
+@pytest.fixture
+async def controls(hass, tokens, request, include_other_appliances):
     hass.config.units = US_CUSTOMARY_SYSTEM
-    entry = MockConfigEntry(
-        domain=DOMAIN,
-        version=2,
-        title="Account",
-        data={
-            "tokens": token_state(tokens),
-            "devices": {
-                "test-fridge": {
-                    "name": "Kitchen",
-                    "temperature_unit": getattr(request, "param", "F"),
-                },
-                "test-oven": {"name": "Oven", "temperature_unit": "F"},
-                "test-cove": {"name": "Dishwasher", "temperature_unit": "F"},
-            },
-        },
-    )
-    entry.add_to_hass(hass)
+    devices = {
+        "test-fridge": {"name": "Kitchen", "temperature_unit": getattr(request, "param", "F")},
+    }
     states = {
         "test-fridge": {
             "appliance_model": "CL4850UFDID",
@@ -63,9 +58,27 @@ async def controls(hass, tokens, request):
             "long_vacation_on": False,
             "unit_on": True,
         },
-        "test-oven": {"appliance_model": "SO3050PMSP", "cav_light_on": False, "sabbath_on": False},
-        "test-cove": {"appliance_model": "DW2450", "service_required": False, "sabbath_on": False},
     }
+    if include_other_appliances:
+        devices["test-oven"] = {"name": "Oven", "temperature_unit": "F"}
+        devices["test-cove"] = {"name": "Dishwasher", "temperature_unit": "F"}
+        states["test-oven"] = {
+            "appliance_model": "SO3050PMSP",
+            "cav_light_on": False,
+            "sabbath_on": False,
+        }
+        states["test-cove"] = {
+            "appliance_model": "DW2450",
+            "service_required": False,
+            "sabbath_on": False,
+        }
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=2,
+        title="Account",
+        data={"tokens": token_state(tokens), "devices": devices},
+    )
+    entry.add_to_hass(hass)
     updates = asyncio.Queue()
     behavior = {"push": True}
 
@@ -112,6 +125,7 @@ async def controls(hass, tokens, request):
         await hass.async_block_till_done()
 
 
+@all_appliances
 async def test_controls_follow_reported_properties(hass, controls):
     entities = er.async_entries_for_config_entry(er.async_get(hass), controls.entry.entry_id)
     control_entities = {e.entity_id for e in entities if e.domain in {"number", "select", "switch"}}
@@ -348,6 +362,7 @@ async def test_unknown_mode_values_are_not_treated_as_enabled(hass, controls, ke
     controls.client.set_property.assert_not_called()
 
 
+@all_appliances
 async def test_door_open_delay_select(hass, controls):
     await controls.updates.put(("test-fridge", StateUpdate({"door_ajar_timeout": 5}, full=False)))
     await hass.async_block_till_done()
