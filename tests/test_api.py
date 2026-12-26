@@ -18,11 +18,7 @@ from yarl import URL
 
 from custom_components.subzero import api
 from custom_components.subzero.auth import InvalidAuth
-from custom_components.subzero.const import (
-    STATE_KEYS,
-    WRITABLE_BOOLEAN_KEYS,
-    WRITABLE_INTEGER_KEYS,
-)
+from custom_components.subzero.const import BINARY_KEYS, KITCHEN_TIMERS, STATE_KEYS
 from custom_components.subzero.controls import supports_control
 from tests.common import allow_signalr_server
 
@@ -945,13 +941,24 @@ async def test_failed_control_request_is_not_automatically_retried(control_serve
     assert len(control_server["requests"]) == 1
 
 
-@pytest.mark.parametrize("appliance_type", ["1.15.1.1", "1.21.1.1"])
-def test_every_supported_control_passes_the_write_allowlist(appliance_type):
-    """Entity tests replace the client, so only this catches a control the API would refuse."""
-    data = {**dict.fromkeys(STATE_KEYS), "appliance_type": appliance_type}
-    supported = {key for key in data if supports_control(data, key)}
-    assert supported
-    assert supported <= WRITABLE_BOOLEAN_KEYS | WRITABLE_INTEGER_KEYS
+async def test_every_supported_control_passes_the_write_allowlist(client, control_server):
+    """Entity tests replace the client. Send each supported setting through the real one."""
+    settings = set()
+    for appliance_type in ("1.15.1.1", "1.21.1.1"):
+        data = {**dict.fromkeys(STATE_KEYS), "appliance_type": appliance_type}
+        # Timer durations are writable even when only the end times are reported.
+        keys = data.keys() | KITCHEN_TIMERS.keys()
+        supported = {key for key in keys if supports_control(data, key)}
+        assert supported
+        settings.update(supported)
+
+    for key in sorted(settings):
+        value = True if key in BINARY_KEYS else 1
+        await client.set_property("test-fridge", key, value)
+        payload = control_server["requests"][-1]["pload"]
+        assert payload == {"cmd": "set", "params": {key: value}}
+        assert type(payload["params"][key]) is type(value)
+    assert len(control_server["requests"]) == len(settings)
 
 
 @pytest.mark.parametrize(
