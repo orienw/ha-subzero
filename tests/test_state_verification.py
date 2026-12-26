@@ -369,6 +369,7 @@ async def test_partial_push_does_not_confirm_unchanged_properties(hass, freezer,
     freezer.tick(1)
     await updates.put(partial(ref_set_temp=39))
     await hass.async_block_till_done()
+    assert hass.states.get(SETPOINT).state == "39"
     assert coordinator.confirmed_at == confirmed
 
 

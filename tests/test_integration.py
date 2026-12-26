@@ -1590,14 +1590,18 @@ async def test_an_alert_that_arrives_during_a_reload_is_delivered_once_the_entit
     client.state.side_effect = state
     changes = async_capture_events(hass, EVENT_STATE_CHANGED)
     reload = asyncio.create_task(hass.config_entries.async_reload(entry.entry_id))
-    await asyncio.wait_for(reading.wait(), 1)
-    # Setup is still reading status, so the platforms have not loaded.
-    updates.put_nowait(StateUpdate({"notifs": [alert]}, full=False))
-    while not updates.empty():
-        await asyncio.sleep(0)
-    release.set()
+    try:
+        async with asyncio.timeout(5):
+            await reading.wait()
+            # Setup is still reading status, so the platforms have not loaded.
+            updates.put_nowait(StateUpdate({"notifs": [alert]}, full=False))
+            while not updates.empty():
+                await asyncio.sleep(0)
+    finally:
+        release.set()
     assert await reload
     await hass.async_block_till_done()
+    assert hass.states.get(entity_id).attributes["source"] == "channel"
     # The same alert from history and Firebase stays a duplicate.
     coordinator = entry.runtime_data.coordinators["test-fridge"]
     snapshot = {**client.state.return_value, "notifs": [alert]}
