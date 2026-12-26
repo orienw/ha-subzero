@@ -50,6 +50,23 @@ def _phonefactor_login(*, captcha_required: bool = True):
     return _login
 
 
+@pytest.fixture
+def phone_sign_in():
+    """Sign-ins that need a phone verification, and the mock that requests it."""
+    with (
+        patch(
+            "custom_components.subzero.config_flow.SubZeroLogin.login",
+            autospec=True,
+            side_effect=_phonefactor_login(captcha_required=False),
+        ),
+        patch(
+            "custom_components.subzero.config_flow.SubZeroLogin.request_mfa_verification",
+            return_value=None,
+        ) as request_mfa,
+    ):
+        yield request_mfa
+
+
 def _captcha_loader(*images: str):
     iterator = iter(images)
 
@@ -244,31 +261,11 @@ async def test_mfa_wrong_captcha_and_solved_captcha_hides_image(hass):
         assert result["description_placeholders"]["captcha_image"] == ""
 
 
-async def test_mfa_phone_call_progress_and_timeout(hass, tokens):
-    call_attempt = 0
-
-    async def poll_call(self):
-        nonlocal call_attempt
-        call_attempt += 1
-        await asyncio.sleep(0)
-        if call_attempt == 1:
-            raise MfaCallTimeout("Timed out")
-        return tokens
-
+async def test_mfa_phone_call_progress_and_timeout(hass, tokens, phone_sign_in):
     with (
         patch(
-            "custom_components.subzero.config_flow.SubZeroLogin.login",
-            autospec=True,
-            side_effect=_phonefactor_login(captcha_required=False),
-        ),
-        patch(
-            "custom_components.subzero.config_flow.SubZeroLogin.request_mfa_verification",
-            return_value=None,
-        ),
-        patch(
             "custom_components.subzero.config_flow.SubZeroLogin.poll_mfa_call",
-            autospec=True,
-            side_effect=poll_call,
+            side_effect=[MfaCallTimeout("Timed out"), tokens],
         ),
         patch("custom_components.subzero.api.SubZeroClient.appliances", return_value=APPLIANCES),
     ):
@@ -303,7 +300,7 @@ async def test_mfa_phone_call_progress_and_timeout(hass, tokens):
         assert result["step_id"] == "device"
 
 
-async def test_mfa_call_finish_reached_twice_shares_one_sign_in(hass, tokens):
+async def test_mfa_call_finish_reached_twice_shares_one_sign_in(hass, tokens, phone_sign_in):
     release = asyncio.Event()
     lookups = 0
 
@@ -314,15 +311,6 @@ async def test_mfa_call_finish_reached_twice_shares_one_sign_in(hass, tokens):
         return APPLIANCES
 
     with (
-        patch(
-            "custom_components.subzero.config_flow.SubZeroLogin.login",
-            autospec=True,
-            side_effect=_phonefactor_login(captcha_required=False),
-        ),
-        patch(
-            "custom_components.subzero.config_flow.SubZeroLogin.request_mfa_verification",
-            return_value=None,
-        ),
         patch(
             "custom_components.subzero.config_flow.SubZeroLogin.poll_mfa_call",
             return_value=tokens,
@@ -355,12 +343,12 @@ async def test_mfa_call_finish_reached_twice_shares_one_sign_in(hass, tokens):
     assert lookups == 1
 
 
-async def test_overlapping_call_requests_each_start_a_poll(hass):
+async def test_overlapping_call_requests_each_start_a_poll(hass, phone_sign_in):
     first_request = asyncio.Event()
     requests = 0
     polls = 0
 
-    async def request_mfa(self, auth_type="onewaysms", captcha_code="", phone_id=None):
+    async def request_mfa(auth_type="onewaysms", captcha_code="", phone_id=None):
         nonlocal requests
         requests += 1
         if requests == 1:
@@ -377,22 +365,11 @@ async def test_overlapping_call_requests_each_start_a_poll(hass):
             raise MfaCallTimeout("Timed out")
         await asyncio.Event().wait()
 
-    with (
-        patch(
-            "custom_components.subzero.config_flow.SubZeroLogin.login",
-            autospec=True,
-            side_effect=_phonefactor_login(captcha_required=False),
-        ),
-        patch(
-            "custom_components.subzero.config_flow.SubZeroLogin.request_mfa_verification",
-            autospec=True,
-            side_effect=request_mfa,
-        ),
-        patch(
-            "custom_components.subzero.config_flow.SubZeroLogin.poll_mfa_call",
-            autospec=True,
-            side_effect=poll_call,
-        ),
+    phone_sign_in.side_effect = request_mfa
+    with patch(
+        "custom_components.subzero.config_flow.SubZeroLogin.poll_mfa_call",
+        autospec=True,
+        side_effect=poll_call,
     ):
         result = await hass.config_entries.flow.async_init(
             DOMAIN, context={"source": "user"}, data=CREDENTIALS
@@ -417,25 +394,15 @@ async def test_overlapping_call_requests_each_start_a_poll(hass):
         await hass.async_block_till_done()
 
 
-async def test_mfa_call_that_fails_at_once_requests_one_call(hass):
+async def test_mfa_call_that_fails_at_once_requests_one_call(hass, phone_sign_in):
     async def failing_poll(self):
         raise LoginError("Invalid poll settings")
 
-    with (
-        patch(
-            "custom_components.subzero.config_flow.SubZeroLogin.login",
-            autospec=True,
-            side_effect=_phonefactor_login(captcha_required=False),
-        ),
-        patch(
-            "custom_components.subzero.config_flow.SubZeroLogin.request_mfa_verification",
-            side_effect=[None, None, LoginRateLimited("Too many requests")],
-        ) as request_mfa,
-        patch(
-            "custom_components.subzero.config_flow.SubZeroLogin.poll_mfa_call",
-            autospec=True,
-            side_effect=failing_poll,
-        ),
+    phone_sign_in.side_effect = [None, None, LoginRateLimited("Too many requests")]
+    with patch(
+        "custom_components.subzero.config_flow.SubZeroLogin.poll_mfa_call",
+        autospec=True,
+        side_effect=failing_poll,
     ):
         result = await hass.config_entries.flow.async_init(
             DOMAIN, context={"source": "user"}, data=CREDENTIALS
@@ -447,7 +414,7 @@ async def test_mfa_call_that_fails_at_once_requests_one_call(hass):
         await hass.async_block_till_done()
 
         result = await hass.config_entries.flow.async_configure(result["flow_id"])
-    assert request_mfa.await_count == 1
+    assert phone_sign_in.await_count == 1
     assert result["step_id"] == "mfa_challenge"
     assert result["errors"] == {"base": "cannot_connect"}
 
@@ -463,18 +430,9 @@ async def test_mfa_call_that_fails_at_once_requests_one_call(hass):
     ],
 )
 async def test_mfa_errors_after_verification_return_to_user_form(
-    hass, tokens, code_side_effect, appliances_side_effect, expected_error
+    hass, tokens, phone_sign_in, code_side_effect, appliances_side_effect, expected_error
 ):
     with (
-        patch(
-            "custom_components.subzero.config_flow.SubZeroLogin.login",
-            autospec=True,
-            side_effect=_phonefactor_login(captcha_required=False),
-        ),
-        patch(
-            "custom_components.subzero.config_flow.SubZeroLogin.request_mfa_verification",
-            return_value=None,
-        ),
         patch(
             "custom_components.subzero.config_flow.SubZeroLogin.verify_mfa_code",
             side_effect=code_side_effect or [tokens],
@@ -504,21 +462,10 @@ async def test_mfa_errors_after_verification_return_to_user_form(
     assert fields["username"].description["suggested_value"] == CREDENTIALS["username"]
 
 
-async def test_mfa_call_followed_by_another_step_returns_to_user_form(hass):
-    with (
-        patch(
-            "custom_components.subzero.config_flow.SubZeroLogin.login",
-            autospec=True,
-            side_effect=_phonefactor_login(captcha_required=False),
-        ),
-        patch(
-            "custom_components.subzero.config_flow.SubZeroLogin.request_mfa_verification",
-            return_value=None,
-        ),
-        patch(
-            "custom_components.subzero.config_flow.SubZeroLogin.poll_mfa_call",
-            side_effect=LoginChallenge("Another step"),
-        ),
+async def test_mfa_call_followed_by_another_step_returns_to_user_form(hass, phone_sign_in):
+    with patch(
+        "custom_components.subzero.config_flow.SubZeroLogin.poll_mfa_call",
+        side_effect=LoginChallenge("Another step"),
     ):
         result = await hass.config_entries.flow.async_init(
             DOMAIN, context={"source": "user"}, data=CREDENTIALS
@@ -533,7 +480,7 @@ async def test_mfa_call_followed_by_another_step_returns_to_user_form(hass):
     assert result["errors"] == {"base": "verification_required"}
 
 
-async def test_closing_mfa_dialog_detaches_session_and_cancels_call_poll(hass):
+async def test_closing_mfa_dialog_detaches_session_and_cancels_call_poll(hass, phone_sign_in):
     poll_started = asyncio.Event()
     poll_cancelled = False
 
@@ -547,15 +494,6 @@ async def test_closing_mfa_dialog_detaches_session_and_cancels_call_poll(hass):
             raise
 
     with (
-        patch(
-            "custom_components.subzero.config_flow.SubZeroLogin.login",
-            autospec=True,
-            side_effect=_phonefactor_login(captcha_required=False),
-        ),
-        patch(
-            "custom_components.subzero.config_flow.SubZeroLogin.request_mfa_verification",
-            return_value=None,
-        ),
         patch(
             "custom_components.subzero.config_flow.SubZeroLogin.poll_mfa_call",
             autospec=True,
@@ -621,7 +559,9 @@ async def test_closing_dialog_during_sign_in_detaches_the_session(hass):
     assert detach.call_count == 1
 
 
-async def test_closing_dialog_during_code_check_keeps_the_session_until_it_returns(hass, tokens):
+async def test_closing_dialog_during_code_check_keeps_the_session_until_it_returns(
+    hass, tokens, phone_sign_in
+):
     started = asyncio.Event()
     release = asyncio.Event()
     closed_during_check = None
@@ -634,15 +574,6 @@ async def test_closing_dialog_during_code_check_keeps_the_session_until_it_retur
         return tokens
 
     with (
-        patch(
-            "custom_components.subzero.config_flow.SubZeroLogin.login",
-            autospec=True,
-            side_effect=_phonefactor_login(captcha_required=False),
-        ),
-        patch(
-            "custom_components.subzero.config_flow.SubZeroLogin.request_mfa_verification",
-            return_value=None,
-        ),
         patch(
             "custom_components.subzero.config_flow.SubZeroLogin.verify_mfa_code",
             autospec=True,
