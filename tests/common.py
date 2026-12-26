@@ -2,6 +2,7 @@
 
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.helpers import entity_registry as er
+from homeassistant.util import dt as dt_util
 from yarl import URL
 
 from custom_components.subzero.api import ApiError, ChannelOpened
@@ -22,6 +23,7 @@ except ImportError:  # Home Assistant before 2026.11
 
 __all__ = [
     "MockConfigEntry",
+    "advance",
     "allow_signalr_server",
     "async_capture_events",
     "async_fire_time_changed",
@@ -29,6 +31,12 @@ __all__ = [
     "setup_channel_events",
     "submit_options",
 ]
+
+
+async def advance(hass, freezer, seconds) -> None:
+    freezer.tick(seconds)
+    async_fire_time_changed(hass, dt_util.utcnow())
+    await hass.async_block_till_done()
 
 
 def allow_signalr_server(monkeypatch, origin: str | URL) -> None:

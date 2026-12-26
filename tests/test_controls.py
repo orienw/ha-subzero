@@ -7,7 +7,6 @@ from unittest.mock import AsyncMock, call, patch
 import pytest
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import entity_registry as er
-from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_system import METRIC_SYSTEM, US_CUSTOMARY_SYSTEM
 
 from custom_components.subzero.api import (
@@ -20,7 +19,7 @@ from custom_components.subzero.api import (
 )
 from custom_components.subzero.const import DOMAIN
 from custom_components.subzero.controls import is_wine, supports_control, temperature_range
-from tests.common import MockConfigEntry, async_fire_time_changed, setup_channel_events
+from tests.common import MockConfigEntry, advance, setup_channel_events
 
 pytestmark = pytest.mark.usefixtures("enable_custom_integrations")
 
@@ -921,18 +920,14 @@ async def test_failed_reconnect_attempt_during_a_control_read_keeps_the_read(
     controls.client.state.side_effect = read
     command = asyncio.create_task(coordinator.async_set_properties({"air_filter_on": False}))
     await asyncio.wait_for(reading.wait(), 1)
-    freezer.tick(31)
-    async_fire_time_changed(hass, dt_util.utcnow())
-    await hass.async_block_till_done()
+    await advance(hass, freezer, 31)
     assert attempts
     release.set()
     # With push down, the write waits out its push confirmation before reading.
     for _ in range(10):
         if command.done():
             break
-        freezer.tick(1)
-        async_fire_time_changed(hass, dt_util.utcnow())
-        await hass.async_block_till_done()
+        await advance(hass, freezer, 1)
     await command
 
     controls.client.set_property.assert_awaited_once_with("test-fridge", "air_filter_on", False)

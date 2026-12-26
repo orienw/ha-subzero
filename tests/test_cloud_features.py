@@ -37,6 +37,7 @@ from custom_components.subzero.sensor import DESCRIPTIONS as SENSOR_DESCRIPTIONS
 from custom_components.subzero.sensor import SubZeroSensor, uptime_seconds
 from tests.common import (
     MockConfigEntry,
+    advance,
     async_capture_events,
     async_fire_time_changed,
     offline_entities_still_available,
@@ -1766,9 +1767,7 @@ async def test_running_timer_counts_down_from_its_end(hass, freezer, appliances,
     assert appliances.client.set_property.await_count == 1
     assert hass.states.get(duration).state == "2"
     for minutes_left in ("1", "0"):
-        freezer.tick(timedelta(minutes=1))
-        async_fire_time_changed(hass, dt_util.utcnow())
-        await hass.async_block_till_done()
+        await advance(hass, freezer, timedelta(minutes=1))
         assert hass.states.get(duration).state == minutes_left
     assert (
         er.async_get(hass).async_get_entity_id("sensor", DOMAIN, f"oven_{prefix}_start_time")
@@ -2576,9 +2575,7 @@ async def test_live_reporting_mode_updates_during_transport_grace(
     entity_id = "sensor.kitchen_live_reporting_mode"
     er.async_get(hass).async_update_entity(entity_id, disabled_by=None)
     await hass.async_block_till_done()
-    freezer.tick(RELOAD_AFTER_UPDATE_DELAY + 1)
-    async_fire_time_changed(hass, dt_util.utcnow())
-    await hass.async_block_till_done()
+    await advance(hass, freezer, RELOAD_AFTER_UPDATE_DELAY + 1)
     assert hass.states.get(entity_id).state == "Cloud push"
 
     await updates.put(ApiError("Stream disconnected"))
@@ -2589,9 +2586,7 @@ async def test_live_reporting_mode_updates_during_transport_grace(
     assert hass.states.get(entity_id).state == "Disconnected"
 
     client.state.side_effect = ApiError("Status unavailable")
-    freezer.tick(31)
-    async_fire_time_changed(hass, dt_util.utcnow())
-    await hass.async_block_till_done()
+    await advance(hass, freezer, 31)
     assert client.push_connected
     await updates.put(StateUpdate({"ref_set_temp": 39}, full=False))
     await hass.async_block_till_done()
@@ -2680,16 +2675,12 @@ async def test_active_faults_refresh_once_for_new_alerts(hass, freezer, applianc
     faults.return_value = [ApplianceFault("TEST", 1, True, timestamp, None)]
     alert = {"notif_type": code, "notif_seq": 1, "timestamp": timestamp}
     await appliances.update("fridge", {"notifs": [alert, {**alert, "notif_seq": 2}]})
-    freezer.tick(10)
-    async_fire_time_changed(hass, dt_util.utcnow())
-    await hass.async_block_till_done()
+    await advance(hass, freezer, 10)
     faults.assert_awaited_once_with("fridge")
     assert hass.states.get("sensor.fridge_active_faults").state == "1"
 
     await appliances.update("fridge", {"notifs": [alert, {**alert, "notif_type": 101}]})
-    freezer.tick(10)
-    async_fire_time_changed(hass, dt_util.utcnow())
-    await hass.async_block_till_done()
+    await advance(hass, freezer, 10)
     faults.assert_awaited_once_with("fridge")
 
 
@@ -2704,9 +2695,7 @@ async def test_service_required_changes_refresh_faults(hass, freezer, appliances
     for required, reads in ((True, 1), (False, 2), (False, 2)):
         appliances.states["dishwasher"]["service_required"] = required
         await coordinator.async_read_status()
-        freezer.tick(10)
-        async_fire_time_changed(hass, dt_util.utcnow())
-        await hass.async_block_till_done()
+        await advance(hass, freezer, 10)
         assert faults.await_args_list == ([] if disable_polling else [call("dishwasher")] * reads)
 
 
@@ -2743,9 +2732,7 @@ async def test_fault_changes_during_a_slow_refresh_are_read_again(
     assert faults.await_count == 2
     assert hass.states.get("sensor.dishwasher_active_faults").state == "0"
 
-    freezer.tick(10)
-    async_fire_time_changed(hass, dt_util.utcnow())
-    await hass.async_block_till_done()
+    await advance(hass, freezer, 10)
     assert faults.await_count == 2
 
 

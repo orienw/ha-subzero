@@ -29,8 +29,8 @@ from custom_components.subzero.fcm import FcmAlerts, PushClient, header_paramete
 from custom_components.subzero.repairs import async_report_firebase_alerts
 from custom_components.subzero.state import EventTracker
 from tests.common import (
+    advance,
     async_capture_events,
-    async_fire_time_changed,
     submit_options,
 )
 
@@ -544,12 +544,12 @@ async def test_cleanup_clears_its_error_once_it_succeeds(hass, freezer, cloud_ap
     alerts.start_cleanup()
     await hass.async_block_till_done()
     assert alerts.last_error == "ApiError"
-    await wait_a_pass(hass, freezer, 301)
+    await advance(hass, freezer, 301)
     assert unsubscribe.await_count == 2
     # Each failure doubles the wait.
-    await wait_a_pass(hass, freezer, 301)
+    await advance(hass, freezer, 301)
     assert unsubscribe.await_count == 2
-    await wait_a_pass(hass, freezer, 301)
+    await advance(hass, freezer, 301)
     assert alerts.last_error is None
     assert alerts.entry.data["fcm_registration_ids"] == {}
 
@@ -876,9 +876,7 @@ async def test_a_failed_sdk_listener_is_restarted_and_all_tasks_stop(
     first = push_clients[0]
     first.tasks[0].cancel()
     await asyncio.gather(*first.tasks, return_exceptions=True)
-    freezer.tick(61)
-    async_fire_time_changed(hass, dt_util.utcnow())
-    await hass.async_block_till_done()
+    await advance(hass, freezer, 61)
     assert len(push_clients) == 2
     await alerts.stop()
     assert all(task.done() for push in push_clients for task in push.tasks)
@@ -886,12 +884,6 @@ async def test_a_failed_sdk_listener_is_restarted_and_all_tasks_stop(
 
 def firebase_issue(hass, entry):
     return ir.async_get(hass).async_get_issue(DOMAIN, f"firebase_alerts_{entry.entry_id}")
-
-
-async def wait_a_pass(hass, freezer, seconds):
-    freezer.tick(seconds)
-    async_fire_time_changed(hass, dt_util.utcnow())
-    await hass.async_block_till_done()
 
 
 @fridge
@@ -905,15 +897,15 @@ async def test_refused_alert_subscriptions_raise_a_repair_until_they_work(
     alerts.start()
     await hass.async_block_till_done()
     registration.side_effect = None
-    await wait_a_pass(hass, freezer, 301)
+    await advance(hass, freezer, 301)
     assert alerts.subscription_healthy
     assert alerts.last_error is None
     registration.side_effect = ApiError("Rejected")
     alerts._subscribed.clear()
     for _ in range(2):
-        await wait_a_pass(hass, freezer, 61 if alerts.subscription_healthy else 301)
+        await advance(hass, freezer, 61 if alerts.subscription_healthy else 301)
         assert firebase_issue(hass, entry) is None
-    await wait_a_pass(hass, freezer, 301)
+    await advance(hass, freezer, 301)
     assert alerts.last_error == "ApiError"
     issue = firebase_issue(hass, entry)
     assert issue is not None
@@ -922,7 +914,7 @@ async def test_refused_alert_subscriptions_raise_a_repair_until_they_work(
     }
 
     registration.side_effect = None
-    await wait_a_pass(hass, freezer, 301)
+    await advance(hass, freezer, 301)
     assert alerts.subscription_healthy
     assert firebase_issue(hass, entry) is None
 
@@ -949,16 +941,16 @@ async def test_a_removed_appliance_that_cannot_be_unsubscribed_raises_no_repair(
         caplog.text
     )
     for count, delay in enumerate((300, 600, 1200), start=1):
-        await wait_a_pass(hass, freezer, delay - 60)
+        await advance(hass, freezer, delay - 60)
         assert unsubscribe.await_count == count
-        await wait_a_pass(hass, freezer, 61)
+        await advance(hass, freezer, 61)
         assert unsubscribe.await_count == count + 1
     assert alerts.subscription_healthy
     assert firebase_issue(hass, entry) is None
     subscribe.assert_awaited_once()
 
     unsubscribe.side_effect = None
-    await wait_a_pass(hass, freezer, 2401)
+    await advance(hass, freezer, 2401)
     assert entry.data["fcm_registration_ids"].keys() == {"appliance"}
 
 
@@ -978,7 +970,7 @@ async def test_a_refused_firebase_registration_is_tried_again(
     alerts.start()
     await hass.async_block_till_done()
     assert not alerts.subscription_healthy
-    await wait_a_pass(hass, freezer, 301)
+    await advance(hass, freezer, 301)
     assert register.await_count == 2
     assert alerts.subscription_healthy
     saved = cloud_appliance.entry.data["fcm_credentials"]
@@ -994,10 +986,10 @@ async def test_a_refused_sign_in_clears_the_repair(
     alerts.start()
     await hass.async_block_till_done()
     for _ in range(2):
-        await wait_a_pass(hass, freezer, 301)
+        await advance(hass, freezer, 301)
     assert firebase_issue(hass, cloud_appliance.entry) is not None
     registration.side_effect = InvalidAuth("Expired")
-    await wait_a_pass(hass, freezer, 301)
+    await advance(hass, freezer, 301)
     assert firebase_issue(hass, cloud_appliance.entry) is None
 
 
@@ -1010,7 +1002,7 @@ async def test_a_refused_sign_in_during_a_sync_shows_in_diagnostics(
     assert alerts.subscription_healthy
     cloud_appliance.client.alert_registration.side_effect = InvalidAuth("Expired")
     alerts._subscribed.clear()
-    await wait_a_pass(hass, freezer, 61)
+    await advance(hass, freezer, 61)
     assert (alerts.last_error, alerts.subscription_healthy) == ("InvalidAuth", False)
     assert list(cloud_appliance.entry.async_get_active_flows(hass, {"reauth"}))
 
@@ -1025,13 +1017,13 @@ async def test_an_unidentified_appliance_raises_no_repair_and_subscribes_once_it
     alerts.start()
     await hass.async_block_till_done()
     for _ in range(4):
-        await wait_a_pass(hass, freezer, 301)
+        await advance(hass, freezer, 301)
     assert alerts.subscription_healthy
     assert firebase_issue(hass, cloud_appliance.entry) is None
     subscribe = cloud_appliance.client.subscribe_alerts
     assert [call.args[1] for call in subscribe.await_args_list] == ["appliance"]
     offline.data = {"appliance_type": "1.15.2.5", "cav_set_temp": 350}
-    await wait_a_pass(hass, freezer, 61)
+    await advance(hass, freezer, 61)
     assert [call.args[1] for call in subscribe.await_args_list] == ["appliance", "offline"]
 
 
@@ -1046,7 +1038,7 @@ async def test_a_listener_that_keeps_closing_raises_a_repair(
         assert firebase_issue(hass, entry) is None
         push_clients[-1].tasks[0].cancel()
         await asyncio.gather(*push_clients[-1].tasks, return_exceptions=True)
-        await wait_a_pass(hass, freezer, 61)
+        await advance(hass, freezer, 61)
         # Each replacement syncs successfully, which alone does not show recovery.
         assert len(push_clients) == count + 2 and alerts.subscription_healthy
     issue = firebase_issue(hass, entry)
@@ -1055,7 +1047,7 @@ async def test_a_listener_that_keeps_closing_raises_a_repair(
         "problem": "Home Assistant could not stay connected to Firebase"
     }
     # A pass where the listener stays up clears it.
-    await wait_a_pass(hass, freezer, 61)
+    await advance(hass, freezer, 61)
     assert firebase_issue(hass, entry) is None
 
 
@@ -1070,10 +1062,10 @@ async def test_a_listener_that_never_connects_raises_a_repair(
     for count in range(3):
         assert firebase_issue(hass, entry) is None
         # The listener keeps trying to connect through a pass, then gives up.
-        await wait_a_pass(hass, freezer, 61)
+        await advance(hass, freezer, 61)
         push_clients[-1].tasks[0].cancel()
         await asyncio.gather(*push_clients[-1].tasks, return_exceptions=True)
-        await wait_a_pass(hass, freezer, 61)
+        await advance(hass, freezer, 61)
         assert len(push_clients) == count + 2 and alerts.subscription_healthy
     issue = firebase_issue(hass, entry)
     assert issue is not None
@@ -1082,7 +1074,7 @@ async def test_a_listener_that_never_connects_raises_a_repair(
     }
     # A pass where the listener is connected clears it.
     monkeypatch.setattr(fcm.PushClient, "is_started", lambda self: True)
-    await wait_a_pass(hass, freezer, 61)
+    await advance(hass, freezer, 61)
     assert firebase_issue(hass, entry) is None
 
 
@@ -1117,11 +1109,11 @@ async def test_a_login_that_is_never_answered_is_restarted_and_raises_a_repair(
     alerts.start()
     await wait_for_login(1)
     # A reply can still come before the next health check.
-    await wait_a_pass(hass, freezer, 59)
+    await advance(hass, freezer, 59)
     assert len(connections) == 1
     for count in range(2, 5):
         assert firebase_issue(hass, entry) is None
-        await wait_a_pass(hass, freezer, 61)
+        await advance(hass, freezer, 61)
         await wait_for_login(count)
         connections[-2].close.assert_called()
     assert firebase_issue(hass, entry).translation_placeholders == {
@@ -1144,9 +1136,9 @@ async def test_alerts_that_start_working_after_failed_setups_raise_no_repair(
     monkeypatch.setattr(fcm, "PushClient", Offline)
     alerts.start()
     await hass.async_block_till_done()
-    await wait_a_pass(hass, freezer, 301)
+    await advance(hass, freezer, 301)
     assert not offline and not alerts.subscription_healthy
-    await wait_a_pass(hass, freezer, 301)
+    await advance(hass, freezer, 301)
     assert alerts.subscription_healthy
     assert firebase_issue(hass, cloud_appliance.entry) is None
 
@@ -1250,14 +1242,10 @@ async def test_rejected_gcm_credentials_are_replaced_without_changing_our_subscr
             return await original(push)
 
         monkeypatch.setattr(type(first), "checkin_or_register", checkin)
-    freezer.tick(61)
-    async_fire_time_changed(hass, dt_util.utcnow())
-    await hass.async_block_till_done()
+    await advance(hass, freezer, 61)
     assert push_clients[1].initial_credentials is None
     if registration_fails:
-        freezer.tick(301)
-        async_fire_time_changed(hass, dt_util.utcnow())
-        await hass.async_block_till_done()
+        await advance(hass, freezer, 301)
         assert push_clients[2].initial_credentials is None
     assert alerts.entry.data["fcm_credentials"]["fcm"]["registration"]["token"] == "test-token"
     assert alerts.entry.data["fcm_psid"] == psid

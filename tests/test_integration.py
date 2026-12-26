@@ -40,6 +40,7 @@ from custom_components.subzero.auth import InvalidAuth
 from custom_components.subzero.const import DOMAIN
 from tests.common import (
     MockConfigEntry,
+    advance,
     allow_signalr_server,
     async_capture_events,
     async_fire_time_changed,
@@ -268,17 +269,13 @@ async def test_offline_appliances_recover_individually_on_a_working_stream(
     client.state.side_effect = ApplianceOffline()
 
     # The checks are staggered. Losing one appliance leaves the other working.
-    freezer.tick(61)
-    async_fire_time_changed(hass, dt_util.utcnow())
-    await hass.async_block_till_done()
+    await advance(hass, freezer, 61)
     assert hass.states.get(door).state == "unavailable"
     assert hass.states.get(light).state == "off"
     await updates.put(("test-oven", StateUpdate({"cav_light_on": True}, full=False)))
     await hass.async_block_till_done()
     assert hass.states.get(light).state == "on"
-    freezer.tick(61)
-    async_fire_time_changed(hass, dt_util.utcnow())
-    await hass.async_block_till_done()
+    await advance(hass, freezer, 61)
     assert hass.states.get(light).state == "unavailable"
     assert client.retry_channel.call_args_list == [call("test-fridge"), call("test-oven")]
 
@@ -716,9 +713,7 @@ async def test_setup_read_before_the_channel_opens_does_not_establish_live_updat
         assert hass.states.get("binary_sensor.kitchen_refrigerator_door").state == "on"
     else:
         # Like any interruption, the reading ages out when nothing confirms it.
-        freezer.tick(121)
-        async_fire_time_changed(hass, dt_util.utcnow())
-        await hass.async_block_till_done()
+        await advance(hass, freezer, 121)
         assert hass.states.get("binary_sensor.kitchen_refrigerator_door").state == "unavailable"
         assert client.state.await_count == 1
 
@@ -947,9 +942,7 @@ async def test_normal_door_cycles_do_not_request_status(hass, freezer, loaded):
         assert hass.states.get("binary_sensor.kitchen_refrigerator_door").state == (
             "on" if opened else "off"
         )
-        freezer.tick(61)
-        async_fire_time_changed(hass, dt_util.utcnow())
-        await hass.async_block_till_done()
+        await advance(hass, freezer, 61)
         client.state.assert_not_awaited()
     assert entry.runtime_data.coordinators["test-fridge"]._followup_task is None
     assert client.watched == [["test-fridge"]]
@@ -1162,9 +1155,7 @@ async def test_removing_a_hood_during_setup_reconfirms_the_fridge(hass, loaded, 
     assert fridge["ref_door_ajar"] is True
     assert entry.runtime_data.coordinators["test-fridge"].live_updates_established
     assert hass.states.get("binary_sensor.kitchen_refrigerator_door").state == "on"
-    freezer.tick(121)
-    async_fire_time_changed(hass, dt_util.utcnow())
-    await hass.async_block_till_done()
+    await advance(hass, freezer, 121)
     assert "Error requesting subzero Hood data" not in caplog.text
 
 
@@ -1364,13 +1355,9 @@ async def test_stream_failure_preserves_state_until_the_grace_expires(hass, free
     await hass.async_block_till_done()
     assert entry.runtime_data.coordinators["test-fridge"].last_update_success
     assert hass.states.get("binary_sensor.kitchen_refrigerator_door").state == "off"
-    freezer.tick(119)
-    async_fire_time_changed(hass, dt_util.utcnow())
-    await hass.async_block_till_done()
+    await advance(hass, freezer, 119)
     assert hass.states.get("binary_sensor.kitchen_refrigerator_door").state == "off"
-    freezer.tick(2)
-    async_fire_time_changed(hass, dt_util.utcnow())
-    await hass.async_block_till_done()
+    await advance(hass, freezer, 2)
     assert not entry.runtime_data.coordinators["test-fridge"].last_update_success
     assert hass.states.get("binary_sensor.kitchen_refrigerator_door").state == "unavailable"
     client.state.assert_awaited_once()
@@ -1479,31 +1466,21 @@ async def test_reconnects_and_partial_pushes_do_not_extend_the_grace(
     client.state.side_effect = ApiError("Status unavailable")
     await updates.put(ApiError("Stream disconnected"))
     await hass.async_block_till_done()
-    freezer.tick(31)
-    async_fire_time_changed(hass, dt_util.utcnow())
-    await hass.async_block_till_done()
+    await advance(hass, freezer, 31)
     await updates.put(StateUpdate({"ref_set_temp": 39}, full=False))
     await hass.async_block_till_done()
     assert coordinator.confirmed_at == confirmed
     recovery = coordinator._recovery_task
-    freezer.tick(30)
-    async_fire_time_changed(hass, dt_util.utcnow())
-    await hass.async_block_till_done()
+    await advance(hass, freezer, 30)
     await updates.put(ApiError("Stream disconnected again"))
     await hass.async_block_till_done()
     await asyncio.gather(recovery, return_exceptions=True)
     await hass.async_block_till_done()
-    freezer.tick(58)
-    async_fire_time_changed(hass, dt_util.utcnow())
-    await hass.async_block_till_done()
+    await advance(hass, freezer, 58)
     assert hass.states.get("sensor.kitchen_refrigerator_setpoint").state == "39"
-    freezer.tick(2)
-    async_fire_time_changed(hass, dt_util.utcnow())
-    await hass.async_block_till_done()
+    await advance(hass, freezer, 2)
     assert hass.states.get("sensor.kitchen_refrigerator_setpoint").state == "unavailable"
-    freezer.tick(2)
-    async_fire_time_changed(hass, dt_util.utcnow())
-    await hass.async_block_till_done()
+    await advance(hass, freezer, 2)
     assert client.push_connected
     await updates.put(StateUpdate(complete, full=True))
     await hass.async_block_till_done()
@@ -1521,9 +1498,7 @@ async def test_snapshot_ending_a_reconnect_drops_values_only_pushed_as_partials(
     assert hass.states.get("binary_sensor.kitchen_freezer_door").state == "on"
     await updates.put(ApiError("Stream disconnected"))
     await hass.async_block_till_done()
-    freezer.tick(31)
-    async_fire_time_changed(hass, dt_util.utcnow())
-    await hass.async_block_till_done()
+    await advance(hass, freezer, 31)
     reads = client.state.await_count
     await updates.put(StateUpdate(dict(client.state.return_value), full=True))
     await hass.async_block_till_done()
@@ -1552,26 +1527,20 @@ async def test_status_checks_keep_state_available_until_push_returns(
     client.state.return_value["ref_door_ajar"] = True
     # Two grace periods pass while push stays down.
     for _ in range(4):
-        freezer.tick(60)
-        async_fire_time_changed(hass, dt_util.utcnow())
-        await hass.async_block_till_done()
+        await advance(hass, freezer, 60)
     assert client.state.await_count == 4
     assert not coordinator.live_updates_established
     assert hass.states.get("binary_sensor.kitchen_refrigerator_door").state == "on"
 
     # Push returns and its snapshot reconfirms state, so the checks stop.
-    freezer.tick(61)
-    async_fire_time_changed(hass, dt_util.utcnow())
-    await hass.async_block_till_done()
+    await advance(hass, freezer, 61)
     assert len(client.watched) == 2
     await updates.put(StateUpdate(dict(client.state.return_value), full=True))
     await hass.async_block_till_done()
     assert coordinator.live_updates_established
     reads_after_recovery = client.state.await_count
     for _ in range(3):
-        freezer.tick(60)
-        async_fire_time_changed(hass, dt_util.utcnow())
-        await hass.async_block_till_done()
+        await advance(hass, freezer, 60)
     assert client.state.await_count == reads_after_recovery
     assert hass.states.get("binary_sensor.kitchen_refrigerator_door").state == "on"
 
@@ -1586,18 +1555,14 @@ async def test_status_checks_stop_for_an_appliance_whose_channel_is_offline(
     client.state.reset_mock()
     await updates.put(RateLimited(300))
     await hass.async_block_till_done()
-    freezer.tick(301)
-    async_fire_time_changed(hass, dt_util.utcnow())
-    await hass.async_block_till_done()
+    await advance(hass, freezer, 301)
     assert len(client.watched) == 2
     reads = client.state.await_count
     # The appliance cannot reconfirm until its channel reopens, so checks would never end.
     await updates.put(("test-fridge", ApplianceOffline()))
     await hass.async_block_till_done()
     for _ in range(3):
-        freezer.tick(60)
-        async_fire_time_changed(hass, dt_util.utcnow())
-        await hass.async_block_till_done()
+        await advance(hass, freezer, 60)
     assert client.state.await_count == reads
     assert not entry.runtime_data._outage_checks
 
@@ -1661,9 +1626,7 @@ async def test_an_appliance_whose_channel_keeps_failing_stays_available_on_statu
     failure = ApiError("Unavailable", status=500)
     await updates.put(ApiError("Stream disconnected"))
     await hass.async_block_till_done()
-    freezer.tick(31)
-    async_fire_time_changed(hass, dt_util.utcnow())
-    await hass.async_block_till_done()
+    await advance(hass, freezer, 31)
     await updates.put(ChannelOpened())
     await updates.put(("test-oven", failure))
     await hass.async_block_till_done()
@@ -1672,9 +1635,7 @@ async def test_an_appliance_whose_channel_keeps_failing_stays_available_on_statu
     client.state.reset_mock()
     # Three grace periods pass while each retry fails.
     for _ in range(12):
-        freezer.tick(30)
-        async_fire_time_changed(hass, dt_util.utcnow())
-        await hass.async_block_till_done()
+        await advance(hass, freezer, 30)
         await updates.put(("test-oven", failure))
         await hass.async_block_till_done()
         assert hass.states.get("switch.wall_oven_oven_light").state == "off"
@@ -1686,9 +1647,7 @@ async def test_an_appliance_whose_channel_keeps_failing_stays_available_on_statu
     await updates.put(("test-oven", ChannelOpened()))
     await hass.async_block_till_done()
     assert coordinators["test-oven"].live_updates_established
-    freezer.tick(30)
-    async_fire_time_changed(hass, dt_util.utcnow())
-    await hass.async_block_till_done()
+    await advance(hass, freezer, 30)
     assert not entry.runtime_data._outage_checks
 
 
@@ -1705,9 +1664,7 @@ async def test_a_channel_that_fails_at_startup_leaves_the_appliance_on_status_ch
     await hass.async_block_till_done()
     client.state.reset_mock()
     for _ in range(4):
-        freezer.tick(60)
-        async_fire_time_changed(hass, dt_util.utcnow())
-        await hass.async_block_till_done()
+        await advance(hass, freezer, 60)
         assert hass.states.get("binary_sensor.kitchen_refrigerator_door").state == "off"
     assert client.state.await_count == 4
     await updates.put(ChannelOpened())
@@ -1733,9 +1690,7 @@ async def test_status_checks_cover_an_appliance_whose_channel_failed_once_the_co
     # The connection drops before the channel is tried again, and stays down.
     await updates.put(RateLimited(300))
     await hass.async_block_till_done()
-    freezer.tick(60)
-    async_fire_time_changed(hass, dt_util.utcnow())
-    await hass.async_block_till_done()
+    await advance(hass, freezer, 60)
     assert client.state.await_count == 1
     assert hass.states.get("binary_sensor.kitchen_refrigerator_door").state == "off"
 
@@ -1824,15 +1779,11 @@ async def test_status_checks_stay_stopped_after_a_rejected_sign_in(
     client.state.side_effect = InvalidAuth("Sub-Zero requires a new sign-in.")
     await updates.put(ConnectionLimitReached(90))
     await hass.async_block_till_done()
-    freezer.tick(60)
-    async_fire_time_changed(hass, dt_util.utcnow())
-    await hass.async_block_till_done()
+    await advance(hass, freezer, 60)
     assert client.state.await_count == 1
     # Push keeps failing for another reason, which must not hide the sign-in failure.
     for _ in range(4):
-        freezer.tick(91)
-        async_fire_time_changed(hass, dt_util.utcnow())
-        await hass.async_block_till_done()
+        await advance(hass, freezer, 91)
         await updates.put(ConnectionLimitReached(90))
         await hass.async_block_till_done()
     assert client.state.await_count == 1
@@ -1860,20 +1811,14 @@ async def test_manual_status_during_a_stream_outage_has_bounded_freshness(hass, 
     hass.config_entries.async_update_entry(entry, pref_disable_polling=True)
     await updates.put(RateLimited(300))
     await hass.async_block_till_done()
-    freezer.tick(91)
-    async_fire_time_changed(hass, dt_util.utcnow())
-    await hass.async_block_till_done()
+    await advance(hass, freezer, 91)
     assert not client.push_connected
     client.state.return_value["ref_set_temp"] = 39
     await coordinator.async_read_status()
     assert hass.states.get("sensor.kitchen_refrigerator_setpoint").state == "39"
-    freezer.tick(119)
-    async_fire_time_changed(hass, dt_util.utcnow())
-    await hass.async_block_till_done()
+    await advance(hass, freezer, 119)
     assert hass.states.get("sensor.kitchen_refrigerator_setpoint").state == "39"
-    freezer.tick(2)
-    async_fire_time_changed(hass, dt_util.utcnow())
-    await hass.async_block_till_done()
+    await advance(hass, freezer, 2)
     assert hass.states.get("sensor.kitchen_refrigerator_setpoint").state == "unavailable"
     assert client.state.await_count == 2
 
@@ -2226,33 +2171,28 @@ async def test_configure_changes_state_checks_without_reloading(hass, freezer, l
         assert account.coordinators["test-fridge"] is coordinator
         assert hass.data[SENSOR_COMPONENT].get_entity(entity_id) is entity
 
-    async def advance(seconds):
-        freezer.tick(seconds)
-        async_fire_time_changed(hass, dt_util.utcnow())
-        await hass.async_block_till_done()
-
     await configure(0)
     assert coordinator._followup_task is followup
     assert not followup.cancelling()
-    await advance(3)
+    await advance(hass, freezer, 3)
     client.state.assert_awaited_once_with("test-fridge")
     assert coordinator._followup_task is None
     client.state.reset_mock()
-    await advance(601)
+    await advance(hass, freezer, 601)
     client.state.assert_not_awaited()
 
     await configure(60)
-    await advance(61)
+    await advance(hass, freezer, 61)
     client.state.assert_awaited_once_with("test-fridge")
 
     await configure(120)
-    await advance(61)
+    await advance(hass, freezer, 61)
     assert client.state.await_count == 1
-    await advance(60)
+    await advance(hass, freezer, 60)
     assert client.state.await_count == 2
 
     await configure(0)
-    await advance(121)
+    await advance(hass, freezer, 121)
     assert client.state.await_count == 2
     assert factory.call_count == 1
     assert client.watched == [["test-fridge"]]
@@ -2265,7 +2205,7 @@ async def test_configure_changes_state_checks_without_reloading(hass, freezer, l
     await configure(60)
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
-    await advance(61)
+    await advance(hass, freezer, 61)
     assert client.state.await_count == 2
     assert disconnected.is_set()
 
@@ -2287,28 +2227,23 @@ async def test_configure_resumes_staggered_checks_without_duplicate_timers(
         assert entry.runtime_data is account
         assert account.coordinators == coordinators
 
-    async def advance(seconds):
-        freezer.tick(seconds)
-        async_fire_time_changed(hass, dt_util.utcnow())
-        await hass.async_block_till_done()
-
     await configure(0)
-    await advance(301)
+    await advance(hass, freezer, 301)
     client.state.assert_not_awaited()
     await configure(120)
-    await advance(59)
+    await advance(hass, freezer, 59)
     client.state.assert_not_awaited()
-    await advance(2)
+    await advance(hass, freezer, 2)
     client.state.assert_awaited_once_with("test-fridge")
-    await advance(61)
+    await advance(hass, freezer, 61)
     assert client.state.await_args_list == [call("test-fridge"), call("test-oven")]
 
     await configure(300)
-    await advance(61)
+    await advance(hass, freezer, 61)
     assert client.state.await_count == 2
-    await advance(90)
+    await advance(hass, freezer, 90)
     assert client.state.await_count == 3
-    await advance(151)
+    await advance(hass, freezer, 151)
     assert client.state.await_count == 4
     assert {args.args[0] for args in client.state.await_args_list[2:]} == {
         "test-fridge",

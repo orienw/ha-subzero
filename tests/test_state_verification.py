@@ -25,7 +25,7 @@ from custom_components.subzero.api import (
     parse_notification,
 )
 from custom_components.subzero.coordinator import SubZeroCoordinator
-from tests.common import async_fire_time_changed
+from tests.common import advance, async_fire_time_changed
 from tests.test_api import notification
 
 pytestmark = pytest.mark.usefixtures("enable_custom_integrations")
@@ -123,9 +123,7 @@ async def enabled_confirmation_sensor(hass, loaded, freezer):
     entity_id = "sensor.kitchen_state_confirmed"
     er.async_get(hass).async_update_entity(entity_id, disabled_by=None)
     await hass.async_block_till_done()
-    freezer.tick(RELOAD_AFTER_UPDATE_DELAY + 1)
-    async_fire_time_changed(hass, dt_util.utcnow())
-    await hass.async_block_till_done()
+    await advance(hass, freezer, RELOAD_AFTER_UPDATE_DELAY + 1)
     return entity_id
 
 
@@ -473,9 +471,7 @@ async def test_only_an_offline_report_ends_the_original_grace(
     freezer.tick(90)
     coordinator.on_channel_error(error)
     assert hass.states.get(DOOR).state == expected
-    freezer.tick(31)
-    async_fire_time_changed(hass, dt_util.utcnow())
-    await hass.async_block_till_done()
+    await advance(hass, freezer, 31)
     assert hass.states.get(DOOR).state == "unavailable"
 
 
@@ -808,9 +804,7 @@ async def test_incomplete_snapshot_restores_availability_after_the_grace_window(
     client.push_connected = False
     await updates.put(RateLimited(300))
     await hass.async_block_till_done()
-    freezer.tick(121)
-    async_fire_time_changed(hass, dt_util.utcnow())
-    await hass.async_block_till_done()
+    await advance(hass, freezer, 121)
     assert not coordinator.last_update_success
 
     # The snapshot restores what it carries. The door it lacks is unknown, not stale,
@@ -996,9 +990,7 @@ async def test_scheduled_reads_continue_when_push_is_disconnected(hass, loaded, 
     await hass.async_block_till_done()
     client.state.reset_mock()
     client.state.return_value["ref_door_ajar"] = True
-    freezer.tick(301)
-    async_fire_time_changed(hass, dt_util.utcnow())
-    await hass.async_block_till_done()
+    await advance(hass, freezer, 301)
     await entry.runtime_data._verifications["test-fridge"]
     client.state.assert_awaited_once()
     assert hass.states.get(DOOR).state == "on"
@@ -1008,9 +1000,7 @@ async def test_token_updates_do_not_postpone_state_checks(hass, freezer, loaded)
     entry, client, _, _, _ = loaded
     account = entry.runtime_data
     client.state.reset_mock()
-    freezer.tick(200)
-    async_fire_time_changed(hass, dt_util.utcnow())
-    await hass.async_block_till_done()
+    await advance(hass, freezer, 200)
     hass.config_entries.async_update_entry(
         entry,
         data={
@@ -1020,9 +1010,7 @@ async def test_token_updates_do_not_postpone_state_checks(hass, freezer, loaded)
     )
     account.async_update_state_checks()
     await hass.async_block_till_done()
-    freezer.tick(101)
-    async_fire_time_changed(hass, dt_util.utcnow())
-    await hass.async_block_till_done()
+    await advance(hass, freezer, 101)
     client.state.assert_awaited_once_with("test-fridge")
     assert entry.runtime_data is account
 
@@ -1121,9 +1109,7 @@ async def test_auth_failure_is_recovered_by_the_read_a_snapshot_prompts(
     coordinator, client = fridge
     client.state.reset_mock()
     client.state.side_effect = InvalidAuth("Sign-in expired")
-    freezer.tick(301)
-    async_fire_time_changed(hass, dt_util.utcnow())
-    await hass.async_block_till_done()
+    await advance(hass, freezer, 301)
     await entry.runtime_data._verifications["test-fridge"]
     assert not coordinator.last_update_success
     # A snapshot does not show that sign-in works. It prompts one read, which fails.
@@ -1138,9 +1124,7 @@ async def test_auth_failure_is_recovered_by_the_read_a_snapshot_prompts(
     assert coordinator.last_update_success
     assert coordinator.live_updates_established
     assert client.state.await_count == 3
-    freezer.tick(301)
-    async_fire_time_changed(hass, dt_util.utcnow())
-    await hass.async_block_till_done()
+    await advance(hass, freezer, 301)
     await entry.runtime_data._verifications["test-fridge"]
     assert client.state.await_count == 4
     assert coordinator.verification_stats["checks"] == 2
@@ -1181,9 +1165,7 @@ def alert(sequence: int, when=None) -> dict:
 
 
 async def _advance_followup(hass, freezer, coordinator, seconds):
-    freezer.tick(seconds)
-    async_fire_time_changed(hass, dt_util.utcnow())
-    await hass.async_block_till_done()
+    await advance(hass, freezer, seconds)
     if coordinator._read_task is not None:
         await coordinator._read_task
     await hass.async_block_till_done()
