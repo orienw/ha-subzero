@@ -2189,16 +2189,18 @@ async def test_naive_timestamps_use_the_pushed_clock_zone(hass, appliances):
     assert hass.states.get("sensor.fridge_max_ice_start").state == "unknown"
 
 
+async def device_diagnostics(hass, entry, device_id):
+    device = dr.async_get(hass).async_get_device_by_identifier((DOMAIN, device_id), entry.entry_id)
+    return await async_get_device_diagnostics(hass, entry, device)
+
+
 async def test_times_at_the_edge_of_the_supported_years_are_ignored(hass, appliances):
     await appliances.update("fridge", {"time": "2026-09-05T11:00:00-04:00"})
     # Each would fall before year 1 in Home Assistant's zone or in UTC.
     await appliances.update("fridge", {"time": "0001-01-01T00:00:00+00:00"})
     await appliances.update("fridge", {"max_ice_start_time": "0001-01-01T00:00:00+05:00"})
     assert hass.states.get("sensor.fridge_max_ice_start").state == "unknown"
-    device = dr.async_get(hass).async_get_device_by_identifier(
-        (DOMAIN, "fridge"), appliances.entry.entry_id
-    )
-    result = await async_get_device_diagnostics(hass, appliances.entry, device)
+    result = await device_diagnostics(hass, appliances.entry, "fridge")
     assert result["clock_zone"] == "UTC-04:00"
     await appliances.update("fridge", {"max_ice_start_time": "2026-09-05T10:00:00"})
     assert hass.states.get("sensor.fridge_max_ice_start").state == "2026-09-05T14:00:00+00:00"
@@ -2373,10 +2375,7 @@ async def test_diagnostics_list_unrecognized_keys_without_values(hass, appliance
         {"appliance_model": "TEST-MODEL", "new_snapshot_feature": "private-snapshot-value"},
         full=True,
     )
-    device = dr.async_get(hass).async_get_device_by_identifier(
-        (DOMAIN, "fridge"), appliances.entry.entry_id
-    )
-    result = await async_get_device_diagnostics(hass, appliances.entry, device)
+    result = await device_diagnostics(hass, appliances.entry, "fridge")
     assert result["unrecognized_state_keys"] == [
         "ap_ssid",
         "new_push_feature",
@@ -2636,9 +2635,6 @@ def test_uptime_reads_values_cut_to_eight_characters(value, expected):
 
 
 async def test_diagnostics_count_push_updates(hass, appliances):
-    device = dr.async_get(hass).async_get_device_by_identifier(
-        (DOMAIN, "fridge"), appliances.entry.entry_id
-    )
     initial = {
         "snapshots": 0,
         "updates": 0,
@@ -2648,7 +2644,7 @@ async def test_diagnostics_count_push_updates(hass, appliances):
         "last_channel_message": None,
         "channel_errors": [],
     }
-    before = await async_get_device_diagnostics(hass, appliances.entry, device)
+    before = await device_diagnostics(hass, appliances.entry, "fridge")
     assert before["push"] == initial
     appliances.client.last_messages["fridge"] = "2026-10-04T12:00:00+00:00"
     failure = {
@@ -2660,7 +2656,7 @@ async def test_diagnostics_count_push_updates(hass, appliances):
     appliances.client.channel_errors["fridge"] = [failure]
     await appliances.update("fridge", {"ref_door_ajar": True})
     await appliances.update("fridge", {"appliance_model": "TEST-MODEL"}, full=True)
-    result = await async_get_device_diagnostics(hass, appliances.entry, device)
+    result = await device_diagnostics(hass, appliances.entry, "fridge")
     assert result["push"]["snapshots"] == 1
     assert result["push"]["updates"] == 1
     assert dt_util.parse_datetime(result["push"]["last_received"]) <= dt_util.utcnow()
@@ -2670,10 +2666,7 @@ async def test_diagnostics_count_push_updates(hass, appliances):
 
 
 async def test_device_diagnostics_select_only_the_requested_appliance(hass, appliances):
-    device = dr.async_get(hass).async_get_device_by_identifier(
-        (DOMAIN, "oven"), appliances.entry.entry_id
-    )
-    result = await async_get_device_diagnostics(hass, appliances.entry, device)
+    result = await device_diagnostics(hass, appliances.entry, "oven")
     assert result["state"]["appliance_model"] == "DO30PM"
     assert "DW2450WS" not in json.dumps(result)
     assert appliances.client.state.await_count == 3
@@ -2868,10 +2861,7 @@ async def test_diagnostics_include_faults_without_identifiers(hass, appliances):
         ]
     )
     await appliances.entry.runtime_data.fault_coordinators["fridge"].async_refresh()
-    device = dr.async_get(hass).async_get_device_by_identifier(
-        (DOMAIN, "fridge"), appliances.entry.entry_id
-    )
-    result = await async_get_device_diagnostics(hass, appliances.entry, device)
+    result = await device_diagnostics(hass, appliances.entry, "fridge")
     assert result["faults"] == [
         {
             "code": "ICE01",
