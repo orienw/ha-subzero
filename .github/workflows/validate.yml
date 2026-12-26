@@ -10,10 +10,16 @@ on:
 permissions:
   contents: read
 
+# Supersede checks on the same branch or PR. Keep release and manual runs independent.
+concurrency:
+  group: validate-${{ (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && github.run_id || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   tests:
     name: Tests (HA ${{ matrix.homeassistant }})
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -40,12 +46,14 @@ jobs:
 
   hassfest:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
       - uses: home-assistant/actions/hassfest@master
 
   hacs:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: hacs/action@main
         with:
