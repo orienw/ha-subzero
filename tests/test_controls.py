@@ -68,7 +68,7 @@ async def controls(hass, tokens, request):
         "test-cove": {"appliance_model": "DW2450", "service_required": False, "sabbath_on": False},
     }
     updates = asyncio.Queue()
-    behavior = {"push": True, "accept": True}
+    behavior = {"push": True}
 
     async def watch(device_ids):
         client.push_connected = True
@@ -85,8 +85,6 @@ async def controls(hass, tokens, request):
 
     async def write(device_id, key, value):
         assert device_id == "test-fridge"
-        if not behavior["accept"]:
-            return
         properties = {key: value}
         states[device_id].update(properties)
         if behavior["push"]:

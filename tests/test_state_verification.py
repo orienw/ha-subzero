@@ -107,17 +107,6 @@ async def read_confirms(coordinator):
     return result
 
 
-async def reconnect(hass, freezer, updates, client):
-    """Drop the push stream and let it reconnect with a complete snapshot."""
-    await updates.put(ApiError("Stream disconnected"))
-    await hass.async_block_till_done()
-    freezer.tick(31)
-    async_fire_time_changed(hass, dt_util.utcnow())
-    await hass.async_block_till_done()
-    await updates.put(snapshot(client.state.return_value))
-    await hass.async_block_till_done()
-
-
 @pytest.fixture
 def fridge(loaded):
     """The Kitchen refrigerator's coordinator and the client it reads from.
