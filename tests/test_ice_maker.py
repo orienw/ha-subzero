@@ -230,13 +230,10 @@ async def test_ice_capabilities_are_checked_again_before_writing(hass, cloud_app
     cloud_appliance.client.set_ice_delay.assert_not_called()
 
 
-@pytest.mark.parametrize(
-    "duration,offset,repeat",
-    [(True, 0, False), (3601, 0, False), (3600, 86400, False), (3600, 0, 1)],
-)
-async def test_invalid_delays_never_write(cloud_appliance, duration, offset, repeat):
-    with pytest.raises(ServiceValidationError):
-        await cloud_appliance.coordinator.async_set_ice_delay(duration, offset, repeat)
+async def test_invalid_delays_never_write(cloud_appliance, subtests):
+    for args in ((True, 0, False), (3601, 0, False), (3600, 86400, False), (3600, 0, 1)):
+        with subtests.test(args=args), pytest.raises(ServiceValidationError, match="delay"):
+            await cloud_appliance.coordinator.async_set_ice_delay(*args)
     cloud_appliance.client.set_ice_delay.assert_not_called()
 
 
@@ -253,15 +250,15 @@ async def test_schedule_service_accepts_whole_numbers_from_templates(
     cloud_appliance.client.set_ice_delay.assert_awaited_once_with("appliance", 10800, 300, False)
 
 
-@pytest.mark.parametrize("duration", [True, 1.5, "soon", None])
-async def test_schedule_service_rejects_other_durations(hass, cloud_appliance, duration):
-    with pytest.raises(vol.Invalid):
-        await hass.services.async_call(
-            DOMAIN,
-            "schedule_ice_delay",
-            {"device_id": cloud_appliance.device_id, "duration": duration},
-            blocking=True,
-        )
+async def test_schedule_service_rejects_other_durations(hass, cloud_appliance, subtests):
+    for duration in (True, 1.5, "soon", None):
+        with subtests.test(duration=duration), pytest.raises(vol.Invalid):
+            await hass.services.async_call(
+                DOMAIN,
+                "schedule_ice_delay",
+                {"device_id": cloud_appliance.device_id, "duration": duration},
+                blocking=True,
+            )
     cloud_appliance.client.set_ice_delay.assert_not_called()
 
 

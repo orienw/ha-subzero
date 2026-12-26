@@ -1907,15 +1907,17 @@ async def test_dishwasher_cycle_selection_does_not_start_a_wash(hass, appliances
 
 
 @dishwasher_only
-@pytest.mark.parametrize("status", [2, 3, 4, 5, 6, 7, 8, None, True])
-async def test_dishwasher_cycle_change_requires_idle_status(hass, appliances, status):
-    await appliances.update("dishwasher", {"wash_status": status})
-    assert hass.states.get("select.dishwasher_wash_cycle").state == "unavailable"
-    with pytest.raises(ServiceValidationError, match="idle or waiting to start"):
-        await appliances.entry.runtime_data.coordinators["dishwasher"].async_set_properties(
-            {"wash_cycle": 3}
-        )
-    appliances.client.set_property.assert_not_awaited()
+async def test_dishwasher_cycle_change_requires_idle_status(hass, appliances, subtests):
+    coordinator = appliances.entry.runtime_data.coordinators["dishwasher"]
+    for status in (2, 3, 4, 5, 6, 7, 8, None, True):
+        with subtests.test(status=status):
+            await appliances.update("dishwasher", {"wash_status": status})
+            assert hass.states.get("select.dishwasher_wash_cycle").state == "unavailable"
+            with pytest.raises(ServiceValidationError, match="idle or waiting to start"):
+                await coordinator.async_set_properties({"wash_cycle": 3})
+            await appliances.update("dishwasher", {"wash_status": 0})
+            assert hass.states.get("select.dishwasher_wash_cycle").state == "Normal"
+    appliances.client.set_property.assert_not_called()
 
 
 @dishwasher_only
@@ -2188,10 +2190,14 @@ async def test_gourmet_programs_are_discovered_from_reported_recipe_codes(hass, 
 
 
 @oven_only
-@pytest.mark.parametrize("value", [True, "45", 45.0, None, -1, 80])
-async def test_unrecognized_gourmet_recipe_codes_are_unknown(hass, appliances, value):
-    await appliances.update("oven", {"cav_gourmet_recipe": value})
-    assert hass.states.get("sensor.oven_upper_oven_gourmet_program").state == "unknown"
+async def test_unrecognized_gourmet_recipe_codes_are_unknown(hass, appliances, subtests):
+    entity = "sensor.oven_upper_oven_gourmet_program"
+    for value in (True, "45", 45.0, None, -1, 80):
+        with subtests.test(value=value):
+            await appliances.update("oven", {"cav_gourmet_recipe": value})
+            assert hass.states.get(entity).state == "unknown"
+            await appliances.update("oven", {"cav_gourmet_recipe": 45})
+            assert hass.states.get(entity).state == "Baked potato"
 
 
 @oven_only
@@ -2305,15 +2311,18 @@ async def test_times_at_the_edge_of_the_supported_years_are_ignored(hass, applia
     assert hass.states.get("sensor.fridge_max_ice_start").state == "2026-09-05T14:00:00+00:00"
 
 
-@pytest.mark.parametrize("value", [None, True, "38", float("nan"), float("inf")])
-async def test_invalid_targets_make_climate_unavailable(hass, appliances, value):
-    await appliances.update("fridge", {"ref_set_temp": value})
-    await appliances.update("oven", {"cav_set_temp": value})
-    assert hass.states.get("climate.fridge_refrigerator").state == "unavailable"
-    assert hass.states.get("climate.oven_upper_oven").state == "unavailable"
-    await appliances.update("fridge", {"ref_set_temp": 38})
-    assert hass.states.get("climate.fridge_refrigerator").state == "cool"
-    appliances.client.set_property.assert_not_awaited()
+async def test_invalid_targets_make_climate_unavailable(hass, appliances, subtests):
+    for value in (None, True, "38", float("nan"), float("inf")):
+        with subtests.test(value=value):
+            await appliances.update("fridge", {"ref_set_temp": value})
+            await appliances.update("oven", {"cav_set_temp": value})
+            assert hass.states.get("climate.fridge_refrigerator").state == "unavailable"
+            assert hass.states.get("climate.oven_upper_oven").state == "unavailable"
+            await appliances.update("fridge", {"ref_set_temp": 38})
+            await appliances.update("oven", {"cav_set_temp": 350})
+            assert hass.states.get("climate.fridge_refrigerator").state == "cool"
+            assert hass.states.get("climate.oven_upper_oven").state == "off"
+    appliances.client.set_property.assert_not_called()
 
 
 @fridge_only

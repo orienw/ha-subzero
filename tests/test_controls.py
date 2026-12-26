@@ -476,53 +476,47 @@ async def test_mode_change_confirms_each_step_before_sending_the_next(hass, cont
     assert hass.states.get("select.kitchen_ice_maker").state == "Max ice"
 
 
-@pytest.mark.parametrize(
-    ("entity", "value"),
-    [
+async def test_invalid_temperatures_do_not_reach_the_api(hass, controls, subtests):
+    for entity, value in (
         ("refrigerator", 33),
         ("refrigerator", 43),
         ("freezer", -6),
         ("freezer", 6),
         ("refrigerator", float("nan")),
         ("refrigerator", float("inf")),
-    ],
-)
-async def test_invalid_temperatures_do_not_reach_the_api(hass, controls, entity, value):
-    with pytest.raises(ServiceValidationError):
-        await hass.services.async_call(
-            "number",
-            "set_value",
-            {"entity_id": f"number.kitchen_{entity}_setpoint", "value": value},
-            blocking=True,
-        )
+    ):
+        with subtests.test(entity=entity, value=value), pytest.raises(ServiceValidationError):
+            await hass.services.async_call(
+                "number",
+                "set_value",
+                {"entity_id": f"number.kitchen_{entity}_setpoint", "value": value},
+                blocking=True,
+            )
     controls.client.set_property.assert_not_called()
 
 
 @pytest.mark.parametrize("controls", ["F", "C"], indirect=True)
-@pytest.mark.parametrize(
-    ("entity", "key", "celsius", "fahrenheit"),
-    [
+async def test_celsius_display_converts_to_a_whole_fahrenheit_setpoint(hass, controls, subtests):
+    hass.config.units = METRIC_SYSTEM
+    for entity, key, celsius, fahrenheit in (
         ("refrigerator", "ref_set_temp", 1.2, 34),
-        ("refrigerator", "ref_set_temp", 4, 39),
         ("refrigerator", "ref_set_temp", 5.5, 42),
+        ("refrigerator", "ref_set_temp", 4, 39),
         ("freezer", "frz_set_temp", -20, -4),
         # Home Assistant widens the slider to whole degrees and clamps its ends.
         ("refrigerator", "ref_set_temp", 6, 42),
         ("freezer", "frz_set_temp", -21, -5),
-    ],
-)
-async def test_celsius_display_converts_to_a_whole_fahrenheit_setpoint(
-    hass, controls, entity, key, celsius, fahrenheit
-):
-    hass.config.units = METRIC_SYSTEM
-    await hass.services.async_call(
-        "number",
-        "set_value",
-        {"entity_id": f"number.kitchen_{entity}_setpoint", "value": celsius},
-        blocking=True,
-    )
-    controls.client.set_property.assert_awaited_once_with("test-fridge", key, fahrenheit)
-    assert type(controls.client.set_property.call_args.args[2]) is int
+    ):
+        with subtests.test(entity=entity, celsius=celsius):
+            await hass.services.async_call(
+                "number",
+                "set_value",
+                {"entity_id": f"number.kitchen_{entity}_setpoint", "value": celsius},
+                blocking=True,
+            )
+            controls.client.set_property.assert_awaited_once_with("test-fridge", key, fahrenheit)
+            assert type(controls.client.set_property.call_args.args[2]) is int
+        controls.client.set_property.reset_mock()
 
 
 async def test_delayed_push_does_not_show_an_optimistic_setting(hass, controls):
