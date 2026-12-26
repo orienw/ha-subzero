@@ -813,7 +813,8 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
                         await asyncio.wait_for(confirmed.wait(), CONTROL_PUSH_TIMEOUT)
             except TimeoutError:
                 pass
-            await self._async_confirm_command_generation()
+            if matched or not confirmed.is_set():
+                await self._async_confirm_command_generation()
             if matched and not acknowledged:
                 # A value that already matched cannot confirm a write that
                 # failed or went unanswered.
