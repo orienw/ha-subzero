@@ -8,7 +8,6 @@ from unittest.mock import AsyncMock, patch
 
 import jwt
 import pytest
-from homeassistant.config_entries import ConfigEntryState
 from homeassistant.helpers import device_registry as dr
 from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
 
@@ -217,6 +216,3 @@ async def loaded(hass, tokens, request, enable_custom_integrations):
         await hass.async_block_till_done()
         await connected.wait()
         yield entry, client, updates, disconnected, factory
-        if entry.state is ConfigEntryState.LOADED:
-            await hass.config_entries.async_unload(entry.entry_id)
-            await hass.async_block_till_done()
