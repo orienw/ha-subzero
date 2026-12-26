@@ -125,6 +125,7 @@ async def login_server(aiohttp_server, monkeypatch, socket_enabled):
         data = await request.post()
         assert data["challengeId"] == "challenge-1"
         assert data["challengeType"] == "Visual"
+        assert data["azureRegion"] == ""
         solved = data["captchaEntered"] == "ABCD"
         return web.json_response(
             {

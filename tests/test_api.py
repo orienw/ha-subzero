@@ -2109,7 +2109,7 @@ def notification_socket(tokens):
 @pytest.mark.parametrize(
     "url",
     [
-        "http://test.service.signalr.net",
+        "http://test.service.signalr.net:443",
         "https://test.service.signalr.net:8443",
         "https://user@test.service.signalr.net",
         "https://:password@test.service.signalr.net",

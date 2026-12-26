@@ -209,6 +209,7 @@ async def test_verification_does_not_overlap_and_stops_on_unload(hass, loaded):
     async_fire_time_changed(hass, started + timedelta(seconds=602))
     await hass.async_block_till_done()
     client.state.assert_awaited_once_with("test-fridge")
+    assert entry.runtime_data.coordinators["test-fridge"].verification_stats["checks"] == 1
     account = entry.runtime_data
     task = account._verifications["test-fridge"]
     await hass.config_entries.async_unload(entry.entry_id)

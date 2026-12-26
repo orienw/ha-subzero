@@ -34,6 +34,7 @@ ICE_STATE = {
     "ice_maker_clean_stage": 50,
     "clean_soon_on": False,
     "clean_now_on": False,
+    "ice_maker_clean_on": False,
     "next_clean_time": "2027-01-01T12:00:00-08:00",
     "next_clean_cycles": 100,
 }

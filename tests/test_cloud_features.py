@@ -660,10 +660,10 @@ async def test_settings_chosen_for_a_start_last_while_the_oven_stays_in_remote_r
     climate = "climate.oven_upper_oven"
     await select_cooking_mode(hass, "Convection")
     await hass.services.async_call(
-        "climate", "set_temperature", {"entity_id": climate, "temperature": 350}, blocking=True
+        "climate", "set_temperature", {"entity_id": climate, "temperature": 375}, blocking=True
     )
     await select_cooking_mode(hass, "Bake")
-    assert hass.states.get(climate).attributes["temperature"] == 350
+    assert hass.states.get(climate).attributes["temperature"] == 375
     # A temperature outside the new mode's range gives way to the mode's default.
     await select_cooking_mode(hass, "Warm")
     assert hass.states.get(climate).attributes["temperature"] == 180
@@ -1497,20 +1497,21 @@ async def test_resend_answered_on_retry_succeeds(hass, appliances):
 
 async def test_answered_resend_confirms_after_the_push_wait(hass, appliances, monkeypatch):
     monkeypatch.setattr("custom_components.subzero.coordinator.CONTROL_PUSH_TIMEOUT", 5)
-    await appliances.update("oven", {"kitchen_timer_active": False, "kitchen_timer_complete": True})
+    data = {"entity_id": "number.oven_kitchen_timer_1_duration", "value": 15}
+    await hass.services.async_call("number", "set_value", data, blocking=True)
     appliances.behavior["push"] = False
     original = appliances.client.set_property.side_effect
 
     async def write(device_id, key, value):
+        # The first restart request goes unanswered and the next is slow.
+        if appliances.client.set_property.await_count == 2:
+            await asyncio.Event().wait()
         await asyncio.sleep(0.03)
         await original(device_id, key, value)
 
     appliances.client.set_property.side_effect = write
-    await hass.services.async_call(
-        "button", "press", {"entity_id": "button.oven_dismiss_kitchen_timer_1"}, blocking=True
-    )
-    assert appliances.client.set_property.await_count == 1
-    assert hass.states.get("binary_sensor.oven_kitchen_timer_1_complete").state == "off"
+    await hass.services.async_call("number", "set_value", data, blocking=True)
+    assert appliances.client.set_property.await_count == 3
 
 
 async def test_unanswered_start_resend_stops_the_start(hass, appliances):
@@ -2467,9 +2468,12 @@ async def test_minor_upgrade_removes_only_retired_entities(hass, appliances):
         )
     )
     hass.config_entries.async_update_entry(entry, minor_version=1)
+    events = async_capture_events(hass, er.EVENT_ENTITY_REGISTRY_UPDATED)
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
     assert entry.minor_version == 3
+    removed = {event.data["entity_id"] for event in events if event.data["action"] == "remove"}
+    assert removed == {entity.entity_id for entity in retired}
     for entity in retired:
         assert registry.async_get(entity.entity_id) is None
         assert hass.states.get(entity.entity_id) is None
