@@ -827,7 +827,7 @@ async def test_probe_target_requires_connected_probe_and_ready_cavity(
     assert hass.states.get(entity_id).attributes["min"] == 120
     assert hass.states.get(entity_id).attributes["max"] == 210
     assert hass.states.get(entity_id).attributes["step"] == 5
-    for value in (120, 210):
+    for value in (120, 152, 210):
         await hass.services.async_call(
             "number", "set_value", {"entity_id": entity_id, "value": value}, blocking=True
         )
@@ -840,7 +840,7 @@ async def test_probe_target_requires_connected_probe_and_ready_cavity(
     assert hass.states.get(entity_id).state == "unavailable"
     with pytest.raises(ServiceValidationError, match="Connect the probe"):
         await coordinator.async_set_properties({key: 150})
-    assert appliances.client.set_property.await_count == 2
+    assert appliances.client.set_property.await_count == 3
 
 
 async def test_lower_oven_controls_leave_the_upper_oven_alone(hass, appliances):
@@ -2989,17 +2989,6 @@ async def test_climate_accepts_the_celsius_range_ends_it_shows(hass, appliances)
             blocking=True,
         )
         appliances.client.set_property.assert_awaited_with("fridge", "ref_set_temp", expected)
-
-
-async def test_probe_targets_are_sent_as_requested(hass, appliances):
-    await appliances.update("oven", {"cav_probe_on": True, "cav_unit_on": True})
-    await hass.services.async_call(
-        "number",
-        "set_value",
-        {"entity_id": "number.oven_upper_oven_probe_target_temperature", "value": 152},
-        blocking=True,
-    )
-    appliances.client.set_property.assert_awaited_once_with("oven", "cav_probe_set_temp", 152)
 
 
 async def test_running_kitchen_timer_without_an_end_time_shows_its_duration(hass, appliances):

@@ -154,6 +154,7 @@ async def test_air_purification_switch_confirms_from_push(hass, controls):
     assert controls.client.state.await_count == reads
 
 
+@pytest.mark.parametrize("powered", [True, False])
 @pytest.mark.parametrize(
     ("option", "writes"),
     [
@@ -163,7 +164,10 @@ async def test_air_purification_switch_confirms_from_push(hass, controls):
         ("Night ice", []),
     ],
 )
-async def test_ice_maker_select_sets_one_coherent_mode(hass, controls, option, writes):
+async def test_ice_maker_select_sets_one_coherent_mode(hass, controls, option, writes, powered):
+    controls.states["test-fridge"]["ice_maker_on"] = powered
+    await controls.updates.put(("test-fridge", StateUpdate({"ice_maker_on": powered}, full=False)))
+    await hass.async_block_till_done()
     await hass.services.async_call(
         "select",
         "select_option",
@@ -216,30 +220,6 @@ async def test_night_ice_from_off_leaves_ice_maker_power_alone(hass, controls):
     ]
     assert hass.states.get("select.kitchen_ice_maker").state == "Night ice"
     assert hass.states.get("binary_sensor.kitchen_ice_maker_enabled").state == "off"
-
-
-@pytest.mark.parametrize(
-    ("option", "writes"),
-    [
-        ("Off", [("max_ice_on", False), ("night_ice_on", False), ("ice_maker_on", False)]),
-        ("On", [("night_ice_on", False), ("ice_maker_on", True)]),
-        ("Max ice", [("night_ice_on", False), ("max_ice_on", True)]),
-    ],
-)
-async def test_leaving_night_ice_while_power_is_off(hass, controls, option, writes):
-    controls.states["test-fridge"]["ice_maker_on"] = False
-    await controls.updates.put(("test-fridge", StateUpdate({"ice_maker_on": False}, full=False)))
-    await hass.async_block_till_done()
-    await hass.services.async_call(
-        "select",
-        "select_option",
-        {"entity_id": "select.kitchen_ice_maker", "option": option},
-        blocking=True,
-    )
-    assert controls.client.set_property.await_args_list == [
-        call("test-fridge", key, value) for key, value in writes
-    ]
-    assert hass.states.get("select.kitchen_ice_maker").state == option
 
 
 @pytest.mark.parametrize(
