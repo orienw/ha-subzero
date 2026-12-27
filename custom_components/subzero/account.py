@@ -272,7 +272,11 @@ class SubZeroAccount:
 
     def _check_due(self, coordinator: SubZeroCoordinator) -> bool:
         """Keep an appliance with live updates on its configured interval during outage checks."""
-        if not self._outage_checks or not coordinator.live_updates_established:
+        if (
+            not self._outage_checks
+            or coordinator.waiting_for_push
+            or not coordinator.live_updates_established
+        ):
             return True
         interval = status_poll_interval(self.entry)
         skipped = self._skipped_seconds.get(coordinator.device_id, 0) + self._state_check_interval

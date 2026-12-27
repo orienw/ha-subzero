@@ -286,6 +286,26 @@ async def test_first_channel_opening_outdates_a_read_from_before_it():
     assert tasks == []
 
 
+@pytest.mark.parametrize("ending", ["accepted", "disconnected"])
+async def test_state_read_on_an_unaccepted_open_keeps_its_expiry(ending):
+    link, expired, tasks = make_link(grace_seconds=0.05)
+    link.fail(ApiError("Stream disconnected"), can_grace=True)
+    link.channel_opened(accepted=False)
+    link.confirm(push_connected=True)
+    assert link.established
+    assert link.in_grace
+    started = len(tasks)
+    # Neither shows what the appliance reports now.
+    if ending == "accepted":
+        assert link.channel_opened()
+    else:
+        link.fail(ApiError("Stream disconnected again"), can_grace=True)
+    assert not link.established
+    assert len(tasks) == started
+    await tasks[-1]
+    assert expired == [link.error]
+
+
 async def test_unconfirm_requires_a_read_without_changing_the_connection():
     link, _, tasks = make_link(grace_seconds=10)
     link.channel_opened()

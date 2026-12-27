@@ -13,6 +13,9 @@ What the coordinator guarantees, and what it does not:
   established again only once the channel is open and a status read that started
   after it opened succeeds. A full update keeps the appliance available meanwhile,
   except after an explicit offline report, when even a full update can be delayed.
+- An update can show the channel open before Sub-Zero accepts opening it. Until it
+  does, outage checks go on and state still expires without a read or a full update.
+  A status read then confirms state again.
 - While live updates are not established, a control reads status first. While they
   are, a control acts on cached state, except that turning off an oven that already
   reports off reads it first.
@@ -135,6 +138,9 @@ class PushLink:
         self.epoch = 0
         # The appliance's update channel is open on the current connection.
         self.channel_open = False
+        # Sub-Zero accepted that open. An update can show the channel open sooner, but may
+        # come through an earlier connection's open, which lapses.
+        self.open_accepted = False
         # The channel was refused on a working stream because the appliance is offline.
         self.channel_refused = False
         # Only an accepted open clears this, even if intervening retries fail differently.
@@ -159,12 +165,13 @@ class PushLink:
         self.error = error
         # Channels belong to the connection that ended.
         self.channel_open = False
+        self.open_accepted = False
         self.channel_refused = False
         advanced = first or lost
         if advanced:
             # A failed attempt that delivered nothing cannot have changed state.
             self.epoch += 1
-        if first and can_grace:
+        if first and can_grace and not self.in_grace:
             self._start_grace()
         return advanced
 
@@ -176,17 +183,24 @@ class PushLink:
             self.awaiting_reopen = True
         self.error = error
         self.channel_open = False
+        self.open_accepted = False
         # Reads can keep the appliance available after any other failure.
         self.channel_refused = self.awaiting_reopen
         self.cancel_grace()
 
-    def channel_opened(self) -> bool:
-        """Record that the appliance's channel is open, and return whether it was not."""
+    def channel_opened(self, *, accepted: bool = True) -> bool:
+        """Record that the appliance's channel is open, and return whether that is news."""
         self.awaiting_reopen = False
         self.channel_refused = False
-        if self.channel_open:
+        if self.channel_open and (self.open_accepted or not accepted):
             return False
+        if self.channel_open and self.error is None:
+            # Changes may have been missed since the update that arrived first.
+            self.error = ApiError("Sub-Zero's live updates have just started.")
+            if not self.in_grace:
+                self._start_grace()
         self.channel_open = True
+        self.open_accepted = accepted
         # A read from before the channel opened cannot confirm what it delivers.
         self.epoch += 1
         return True
@@ -195,7 +209,10 @@ class PushLink:
         """Confirm state with a status read on the current connection."""
         if push_connected and self.channel_open:
             self.error = None
-            self.cancel_grace()
+            if self.open_accepted:
+                self.cancel_grace()
+            else:
+                self._start_grace()
             return
         if self.error is None:
             # A read before the channel has opened, as setup can make.
@@ -210,7 +227,7 @@ class PushLink:
 
     def extend_grace(self) -> None:
         """Keep fresh state available while a status read has yet to confirm it."""
-        if self.error is not None:
+        if self.error is not None or (self.channel_open and not self.open_accepted):
             self._start_grace()
 
     def cancel_grace(self) -> None:
@@ -225,6 +242,10 @@ class PushLink:
     async def _grace(self) -> None:
         await asyncio.sleep(self._grace_seconds)
         self._grace_task = None
+        if not self.open_accepted:
+            # Any update that showed the channel open no longer speaks for it.
+            self.channel_open = False
+            self.unconfirm(ApiError("Sub-Zero's live updates have not started."))
         if self.error is not None:
             self._on_expire(self.error)
 
@@ -316,7 +337,9 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
 
     @property
     def waiting_for_push(self) -> bool:
-        return not self._push.established and not self._push.channel_refused
+        if self._push.channel_refused:
+            return False
+        return not self._push.established or not self._push.open_accepted
 
     @property
     def can_verify_state(self) -> bool:
@@ -361,8 +384,8 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
             await asyncio.gather(*pending, return_exceptions=True)
 
     @callback
-    def on_channel_opened(self, *, recover: bool = True) -> None:
-        if self._push.channel_opened():
+    def on_channel_opened(self, *, recover: bool = True, accepted: bool = True) -> None:
+        if self._push.channel_opened(accepted=accepted):
             self.async_update_listeners()
         if recover:
             self.start_recovery_if_needed()
@@ -1157,7 +1180,7 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
             _LOGGER.debug("Ignoring an older snapshot from %s", self.device["name"])
             # It is not state, but it did arrive on the appliance's channel, and the
             # alerts in its history still happened.
-            self.on_channel_opened(recover=recover)
+            self.on_channel_opened(recover=recover, accepted=False)
             self._process_events(update.properties, history=True)
             return False
         self.unrecognized_keys.update(update.properties.keys() - STATE_KEYS)
@@ -1168,7 +1191,7 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
                     _LOGGER.debug("Ignoring an older update for %s on %s", key, self.device["name"])
                     del properties[key]
             if not properties:
-                self.on_channel_opened(recover=recover)
+                self.on_channel_opened(recover=recover, accepted=False)
                 return False
         if zone := clock_zone(properties.get("time")):
             self.clock_zone = zone
@@ -1180,17 +1203,17 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
             or properties.get("appliance_model") != self.data.get("appliance_model")
             or (confirmed_snapshot and not self._push.established)
         )
-        if confirmed_snapshot and not self._sign_in_failed:
-            # It keeps the appliance available with what it carries. A status read
-            # still has to confirm state before live updates count as established.
-            self._push.extend_grace()
         if "appliance_type" in properties and appliance_type(properties) is None:
             # Like the app, an unusable type does not replace the known one.
             del properties["appliance_type"]
         if "notifs" in properties:
             properties["notifs"] = notification_records(properties)
         # An update shows the appliance's channel works.
-        opened = bool(properties) and self._push.channel_opened()
+        opened = bool(properties) and self._push.channel_opened(accepted=False)
+        if confirmed_snapshot and not self._sign_in_failed:
+            # It keeps the appliance available with what it carries. A status read
+            # still has to confirm state before live updates count as established.
+            self._push.extend_grace()
         _LOGGER.debug(
             "%s %s: %s",
             self.device["name"],

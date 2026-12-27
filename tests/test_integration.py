@@ -1538,6 +1538,7 @@ async def test_status_checks_keep_state_available_until_push_returns(
     # Push returns and its snapshot reconfirms state, so the checks stop.
     await advance(hass, freezer, 61)
     assert len(client.watched) == 2
+    await updates.put(ChannelOpened())
     await updates.put(StateUpdate(dict(client.state.return_value), full=True))
     await hass.async_block_till_done()
     assert coordinator.live_updates_established
@@ -1677,6 +1678,110 @@ async def test_an_appliance_whose_channel_keeps_failing_stays_available_on_statu
     assert coordinators["test-oven"].live_updates_established
     await advance(hass, freezer, 30)
     assert not entry.runtime_data._outage_checks
+
+
+async def reconnect_with_an_early_oven_update(hass, freezer, entry, updates):
+    """Reconnect while the oven still delivers through the previous connection's open.
+
+    The client then does not report that the new open keeps failing.
+    """
+    await updates.put(ApiError("Stream disconnected"))
+    await hass.async_block_till_done()
+    await advance(hass, freezer, 31)
+    await updates.put(ChannelOpened())
+    await updates.put(("test-oven", StateUpdate({"cav_light_on": True}, full=False)))
+    await hass.async_block_till_done()
+    assert entry.runtime_data.coordinators["test-oven"].live_updates_established
+
+
+async def test_status_checks_go_on_after_an_early_update_until_the_channel_opens(
+    hass, freezer, oven_loaded, monkeypatch
+):
+    entry, client, updates = oven_loaded
+    monkeypatch.setattr("custom_components.subzero.coordinator.random.uniform", lambda *_: 0)
+    hass.config_entries.async_update_entry(
+        entry, options={**entry.options, "status_poll_interval": 0}
+    )
+    await reconnect_with_an_early_oven_update(hass, freezer, entry, updates)
+    coordinator = entry.runtime_data.coordinators["test-oven"]
+    door = "binary_sensor.wall_oven_oven_door"
+    oven = client.state.side_effect("test-oven")
+    client.state.reset_mock()
+
+    # The previous open lapses, so nothing reports the door.
+    oven["cav_door_ajar"] = True
+    for _ in range(4):
+        await advance(hass, freezer, 60)
+    assert hass.states.get(door).state == "on"
+    assert client.state.await_args_list == [call("test-oven")] * 2
+
+    # The next change is missed too, just before Sub-Zero accepts the open.
+    oven["cav_door_ajar"] = False
+    await updates.put(("test-oven", ChannelOpened()))
+    await hass.async_block_till_done()
+    assert hass.states.get(door).state == "off"
+    assert coordinator.live_updates_established
+    assert client.state.await_count == 3
+    for _ in range(3):
+        await advance(hass, freezer, 60)
+    assert client.state.await_count == 3
+    assert not entry.runtime_data._outage_checks
+
+
+@pytest.mark.parametrize("polling", [True, False])
+async def test_an_early_update_does_not_keep_unconfirmed_readings_available(
+    hass, freezer, oven_loaded, monkeypatch, polling
+):
+    entry, client, updates = oven_loaded
+    monkeypatch.setattr("custom_components.subzero.coordinator.random.uniform", lambda *_: 0)
+    hass.config_entries.async_update_entry(
+        entry,
+        options={**entry.options, "status_poll_interval": 0},
+        pref_disable_polling=not polling,
+    )
+    await hass.async_block_till_done()
+    await reconnect_with_an_early_oven_update(hass, freezer, entry, updates)
+    door = "binary_sensor.wall_oven_oven_door"
+    assert hass.states.get(door).state == "off"
+
+    # The previous open lapses, the new one keeps failing, and so do the checks.
+    read = client.state.side_effect
+    client.state.side_effect = ApiError("Unavailable", status=500)
+    await advance(hass, freezer, 60)
+    assert hass.states.get(door).state == "off"
+    for _ in range(2):
+        await advance(hass, freezer, 60)
+    assert hass.states.get(door).state == "unavailable"
+
+    client.state.side_effect = read
+    await updates.put(("test-oven", ChannelOpened()))
+    await hass.async_block_till_done()
+    assert hass.states.get(door).state == "off"
+    assert entry.runtime_data.coordinators["test-oven"].live_updates_established
+
+
+@pytest.mark.parametrize("polling", [True, False])
+async def test_a_snapshot_before_the_channel_opens_at_startup_expires(
+    hass, freezer, loaded, monkeypatch, polling
+):
+    entry, client, _, _, _ = loaded
+    monkeypatch.setattr("custom_components.subzero.coordinator.random.uniform", lambda *_: 0)
+    hass.config_entries.async_update_entry(
+        entry, options={"status_poll_interval": 0}, pref_disable_polling=not polling
+    )
+    monkeypatch.setattr("custom_components.subzero.account.INITIAL_STATE_TIMEOUT", 5)
+    snapshot = StateUpdate(dict(client.state.return_value), full=True)
+    monkeypatch.setattr(
+        "tests.conftest.setup_channel_events", lambda hass, _: [("test-fridge", snapshot)]
+    )
+    client.state.side_effect = ApiError("Unavailable", status=500)
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    door = "binary_sensor.kitchen_refrigerator_door"
+    assert hass.states.get(door).state == "off"
+    for _ in range(3):
+        await advance(hass, freezer, 60)
+    assert hass.states.get(door).state == "unavailable"
 
 
 async def test_a_channel_that_fails_at_startup_leaves_the_appliance_on_status_checks(
