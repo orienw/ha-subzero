@@ -711,11 +711,15 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
 
         A timer that was finished when asked is not stopped if it restarts first.
         """
+        prefix = KITCHEN_TIMERS[key]
+        ended = self.data.get(f"{prefix}_end_time")
         async with self._command():
-            prefix = KITCHEN_TIMERS[key]
-            if self.data.get(f"{prefix}_complete") is not True and not (
-                running and self.data.get(f"{prefix}_active") is True
-            ):
+            active = self.data.get(f"{prefix}_active") is True
+            # A restart can report its new end before the completion flag clears.
+            finished = self.data.get(f"{prefix}_complete") is True and not (
+                active and self.data.get(f"{prefix}_end_time") != ended
+            )
+            if not finished and not (running and active):
                 raise ServiceValidationError(
                     "The kitchen timer is not running."
                     if running
@@ -897,12 +901,25 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
         self, key: str, value: bool | int, *, resend: bool = False, pending: dict | None = None
     ) -> datetime:
         last_error: ApiError | None = None
+        timer = KITCHEN_TIMERS.get(key) if value == 0 else None
+        dismissing = self.data.get(f"{timer}_complete") is True
+        ended = self.data.get(f"{timer}_end_time")
         for attempt in range(3):
             await self._async_confirm_command_generation()
             if not self.last_update_success:
                 if attempt:
                     break
                 raise ServiceValidationError("The appliance is unavailable.")
+            if (
+                dismissing
+                and self.data.get(f"{timer}_active") is True
+                and (
+                    self.data.get(f"{timer}_complete") is not True
+                    or self.data.get(f"{timer}_end_time") != ended
+                )
+            ):
+                # The finished timer is gone, and one started since is not to be stopped.
+                break
             confirmed_at, last_error = await self._async_attempt_set_property(
                 key, value, last_error, resend=resend, pending=pending
             )

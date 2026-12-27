@@ -131,7 +131,7 @@ To avoid showing stale or placeholder readings:
 
 **Broil level** is derived from the cavity setpoint while the oven is running in `Broil` mode: below 400°F is `Low`, 400 to 499°F is `Medium`, and 500°F or above is `High`. Otherwise it shows `unknown`.
 
-Cooking timers and up to two kitchen timers expose active, under-one-minute, complete, and end-time entities (cooking timers also report a start time). Kitchen timer number controls display whole minutes remaining while running and count down each minute; end-time sensors can drive countdown cards. **Dismiss kitchen timer** is available while the timer is active or complete, and stops a running timer or clears a finished one. Pressing dismiss for a finished timer will not cancel a newly restarted timer if it restarts before the command runs.
+Cooking timers and up to two kitchen timers expose active, under-one-minute, complete, and end-time entities (cooking timers also report a start time). Kitchen timer number controls display whole minutes remaining while running and count down each minute; end-time sensors can drive countdown cards. **Dismiss kitchen timer** is available while the timer is active or complete, and stops a running timer or clears a finished one. Pressing dismiss for a finished timer will not cancel a newly restarted timer if it restarts before the command runs or is retried.
 
 **Gourmet program** translates reported recipe codes into names. It shows `None` when the code is `0` or **Gourmet mode** is off, and `unknown` for unrecognized codes. Select and start Gourmet programs at the oven.
 

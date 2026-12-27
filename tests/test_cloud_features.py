@@ -1535,6 +1535,80 @@ async def test_queued_timer_dismiss_spares_a_restarted_timer(hass, appliances):
 
 
 @oven_only
+async def test_queued_dismiss_spares_a_restart_reported_before_the_flag_clears(hass, appliances):
+    ended = dt_util.utcnow() - timedelta(seconds=30)
+    await appliances.update(
+        "oven",
+        {
+            "kitchen_timer_active": True,
+            "kitchen_timer_complete": True,
+            "kitchen_timer_end_time": ended.isoformat(),
+        },
+    )
+    coordinator = appliances.entry.runtime_data.coordinators["oven"]
+    async with coordinator._command_lock:
+        dismiss = asyncio.create_task(
+            hass.services.async_call(
+                "button",
+                "press",
+                {"entity_id": "button.oven_dismiss_kitchen_timer_1"},
+                blocking=True,
+            )
+        )
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        restarted = {"kitchen_timer_end_time": (ended + timedelta(minutes=15)).isoformat()}
+        coordinator.apply_update(StateUpdate(restarted, full=False))
+    with pytest.raises(ServiceValidationError, match="has not finished"):
+        await dismiss
+    appliances.client.set_property.assert_not_awaited()
+
+
+@oven_only
+@pytest.mark.parametrize(
+    ("service", "data"),
+    [
+        ("button.press", {"entity_id": "button.oven_dismiss_kitchen_timer_1"}),
+        (
+            "number.set_value",
+            {"entity_id": "number.oven_kitchen_timer_1_duration", "value": 0},
+        ),
+    ],
+)
+@pytest.mark.parametrize("started", ["reported", "no_end", "old_update"])
+async def test_dismiss_retry_spares_a_timer_started_since(hass, appliances, service, data, started):
+    ended = dt_util.utcnow() - timedelta(seconds=30)
+    await appliances.update(
+        "oven",
+        {
+            "kitchen_timer_active": True,
+            "kitchen_timer_complete": True,
+            "kitchen_timer_end_time": ended.isoformat(),
+        },
+    )
+
+    async def write(device_id, key, value):
+        # The timer clears, and someone starts another at the oven before the status read.
+        end = None if started == "no_end" else (ended + timedelta(minutes=15)).isoformat()
+        appliances.states[device_id].update(
+            kitchen_timer_complete=False, kitchen_timer_end_time=end
+        )
+
+    async def read(device_id):
+        if started == "old_update":
+            # A delayed update from the finished timer arrives during the read.
+            coordinator.apply_update(StateUpdate({"kitchen_timer_complete": True}, full=False))
+        return dict(appliances.states[device_id])
+
+    coordinator = appliances.entry.runtime_data.coordinators["oven"]
+    appliances.client.state.side_effect = read
+    appliances.client.set_property.side_effect = write
+    with pytest.raises(HomeAssistantError, match="did not confirm"):
+        await hass.services.async_call(*service.split("."), data, blocking=True)
+    appliances.client.set_property.assert_awaited_once_with("oven", "kitchen_timer_duration", 0)
+
+
+@oven_only
 @pytest.mark.parametrize(
     ("domain", "service", "data"),
     [
