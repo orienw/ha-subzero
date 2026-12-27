@@ -577,7 +577,8 @@ class _SignalRWatch:
     def status_received(self, device_id: str) -> None:
         """A status read can find an appliance back online before its next retry."""
         self._status_reads[device_id] += 1
-        self._prompt_open(device_id, from_push=False)
+        if device_id in self._client._offline:
+            self._prompt_open(device_id, from_push=False)
 
     def _retry_failed_open(self, device_id: str, error: ApiError, reads: int) -> None:
         self.retry_channel(device_id, failure=error)

@@ -1640,6 +1640,33 @@ async def test_snapshot_during_reopen_cannot_hide_offline_error(
         await stream.aclose()
 
 
+async def test_status_reads_do_not_hurry_an_open_that_sub_zero_refuses(
+    notification_stream, monkeypatch
+):
+    client, _, _, _ = notification_stream
+    monkeypatch.setattr(api.random, "uniform", lambda *_: 0)
+    failure = api.ApiError("Unavailable", status=500)
+    client.open_channel.side_effect = failure
+    stream = client.watch(["test-fridge"])
+    loop = asyncio.get_running_loop()
+    try:
+        async with asyncio.timeout(2):
+            for wait in (30, 60, 120):
+                before = loop.time()
+                assert await anext(stream) == ("test-fridge", failure)
+                pending = client._watch._pending_channels["test-fridge"]
+                at = pending.at
+                assert before + wait <= at <= loop.time() + wait
+                # The one-minute checks still reach the appliance.
+                client._request.return_value = {"appliance_model": "MODEL"}
+                await client.state("test-fridge")
+                assert pending.at == at
+                pending.at = 0
+                client._watch._schedule_changed.set()
+    finally:
+        await stream.aclose()
+
+
 @pytest.mark.parametrize(
     ("failure", "wait"),
     [
