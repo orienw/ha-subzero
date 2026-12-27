@@ -1570,11 +1570,30 @@ async def test_status_checks_stop_for_an_appliance_whose_channel_is_offline(
     assert not entry.runtime_data._outage_checks
 
 
-async def test_an_alert_that_arrives_during_a_reload_is_delivered_once_the_entity_exists(
-    hass, loaded
-):
+async def test_an_alert_that_arrives_during_a_reload_is_delivered_once_it_has_loaded(hass, loaded):
     entry, client, updates, _, _ = loaded
     entity_id = "event.kitchen_appliance_event"
+    reminders = async_capture_events(hass, "door_reminder")
+    assert await async_setup_component(
+        hass,
+        "automation",
+        {
+            "automation": {
+                "triggers": {
+                    "trigger": "state",
+                    "entity_id": entity_id,
+                    "not_to": ["unavailable", "unknown"],
+                },
+                "actions": [
+                    {
+                        "action": "subzero.read_status",
+                        "data": {"device_id": "{{ device_id(trigger.entity_id) }}"},
+                    },
+                    {"event": "door_reminder"},
+                ],
+            }
+        },
+    )
     alert = {
         "notif_seq": 1,
         "notif_type": 101,
@@ -1602,6 +1621,8 @@ async def test_an_alert_that_arrives_during_a_reload_is_delivered_once_the_entit
     assert await reload
     await hass.async_block_till_done()
     assert hass.states.get(entity_id).attributes["source"] == "channel"
+    # An automation can read the appliance's status as soon as the alert arrives.
+    assert len(reminders) == 1
     # The same alert from history and Firebase stays a duplicate.
     coordinator = entry.runtime_data.coordinators["test-fridge"]
     snapshot = {**client.state.return_value, "notifs": [alert]}

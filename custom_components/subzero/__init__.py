@@ -92,8 +92,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: SubZeroConfigEntry) -> b
         update_device(coordinator)
         entry.async_on_unload(coordinator.async_add_listener(partial(update_device, coordinator)))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-    for coordinator in account.coordinators.values():
-        coordinator.release_events()
+
+    @callback
+    def release_events() -> None:
+        # Automations can use the integration's actions only once the entry has loaded.
+        if entry.state is ConfigEntryState.LOADED:
+            for coordinator in account.coordinators.values():
+                coordinator.release_events()
+
+    entry.async_on_unload(entry.async_on_state_change(release_events))
     # Until the options listener is installed, schedule one reload for the whole selection.
     if hoods_during_setup and deselect_devices(hass, entry, hoods_during_setup):
         hass.config_entries.async_schedule_reload(entry.entry_id)
