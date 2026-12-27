@@ -14,7 +14,8 @@ What the coordinator guarantees, and what it does not:
   after it opened succeeds. A full update keeps the appliance available meanwhile,
   except after an explicit offline report, when even a full update can be delayed.
 - While live updates are not established, a control reads status first. While they
-  are, a control acts on cached state.
+  are, a control acts on cached state, except that turning off an oven that already
+  reports off reads it first.
 - The checks before a write explain a refusal early. They are not a lock: the
   appliance can change between the check and the write.
 """
@@ -600,14 +601,16 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
         return DeviceInfo(**self.device_fields)
 
     @asynccontextmanager
-    async def _command(self, action: str = "change settings") -> AsyncIterator[None]:
+    async def _command(self, action: str = "change settings") -> AsyncIterator[bool]:
         """Serialize commands and report a request that fails as an error.
 
         A cancelled command can still change the appliance after the last read, so
-        the next command reads state before deciding what to write.
+        the next command reads state before deciding what to write. Yields whether
+        this one did.
         """
         async with self._command_lock:
-            if self._unsettled or not self._push.established or not self.client.push_connected:
+            read = self._unsettled or not self._push.established or not self.client.push_connected
+            if read:
                 try:
                     await self.async_read_status()
                 except HomeAssistantError as error:
@@ -617,7 +620,7 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
                 raise ServiceValidationError("The appliance is unavailable.")
             self._command_generation = self._push.epoch
             try:
-                yield
+                yield read
             except asyncio.CancelledError:
                 self._unsettled = True
                 raise
@@ -649,7 +652,15 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
         which is how the app starts ovens and cancels wash cycles. A value the
         appliance already reports is re-sent as is, without the checks a change needs.
         """
-        async with self._command():
+        async with self._command() as read:
+            if not read and any(
+                key.endswith("_unit_on")
+                and value is False
+                and control_matches(self.data, key, value, dt_util.utcnow(), self.clock_zone)
+                for key, value in properties.items()
+            ):
+                # A missed update must not leave an oven on after it was asked to turn off.
+                await self.async_read_status()
             await self._async_write(dict(properties), force=force)
 
     async def async_start(self, key: str, temperature: int | None = None) -> None:

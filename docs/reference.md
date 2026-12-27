@@ -325,7 +325,7 @@ Control commands follow these rules:
 
 - **Confirmation and retries:** Property changes wait for the appliance to report the requested state, retrying briefly and reading status if confirmation does not arrive in time. If Sub-Zero reports the appliance offline, the command fails immediately without retrying. The same applies to sign-in errors, requests still refused after renewing your sign-in, and rate-limit errors.
 - **Command ordering:** Commands to the same appliance run one at a time, each checking the state left by earlier commands. Multi-step controls (such as operating modes, ice modes, or remote starts) stop immediately if a required step fails.
-- **Checks before writing:** Controls check known appliance state and interlocks before sending a change, rejecting unsupported settings and unavailable modes. While live updates are not established for an appliance, a control reads fresh status first and refuses the change if that read fails. Because appliance state can change at the unit between the check and the write, the appliance can still reject a command.
+- **Checks before writing:** Controls check known appliance state and interlocks before sending a change, rejecting unsupported settings and unavailable modes. While live updates are not established for an appliance, a control reads fresh status first and refuses the change if that read fails. Turning off an oven that already shows as off reads its status first too, and turns it off if it is on. Because appliance state can change at the unit between the check and the write, the appliance can still reject a command.
 
 ## Diagnostics
 

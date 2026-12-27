@@ -693,6 +693,85 @@ async def test_turning_an_oven_off_with_a_temperature_sends_only_the_off(hass, a
 
 
 @oven_only
+@pytest.mark.parametrize("on", [True, False])
+@pytest.mark.parametrize(
+    ("service", "data"),
+    [
+        ("climate.turn_off", {"entity_id": "climate.oven_upper_oven"}),
+        (
+            "climate.set_hvac_mode",
+            {"entity_id": "climate.oven_upper_oven", "hvac_mode": "off"},
+        ),
+        (
+            "climate.set_temperature",
+            {"entity_id": "climate.oven_upper_oven", "temperature": 350, "hvac_mode": "off"},
+        ),
+        (
+            "select.select_option",
+            {"entity_id": "select.oven_upper_oven_cooking_mode", "option": "Off"},
+        ),
+    ],
+)
+async def test_turning_off_an_oven_that_shows_off_reads_it_first(
+    hass, appliances, service, data, on
+):
+    # Someone started the oven, and the update never arrived.
+    appliances.states["oven"]["cav_unit_on"] = on
+    assert hass.states.get("climate.oven_upper_oven").state == "off"
+    appliances.client.state.reset_mock()
+    await hass.services.async_call(*service.split("."), data, blocking=True)
+    appliances.client.state.assert_awaited_once_with("oven")
+    assert appliances.client.set_property.await_args_list == (
+        [call("oven", "cav_unit_on", False)] if on else []
+    )
+    assert not appliances.states["oven"]["cav_unit_on"]
+
+
+@oven_only
+async def test_turning_off_an_oven_during_an_outage_reads_it_once(hass, appliances):
+    await appliances.updates.put(ApiError("Stream disconnected"))
+    await hass.async_block_till_done()
+    appliances.client.state.reset_mock()
+    await hass.services.async_call(
+        "climate", "turn_off", {"entity_id": "climate.oven_upper_oven"}, blocking=True
+    )
+    appliances.client.state.assert_awaited_once_with("oven")
+    appliances.client.set_property.assert_not_awaited()
+
+
+@oven_only
+@pytest.mark.parametrize("shows_on", [True, False])
+async def test_queued_oven_off_goes_by_what_shows_when_its_turn_comes(hass, appliances, shows_on):
+    # The oven is on. An old update hides that, or a new one shows it, while the off waits.
+    coordinator = appliances.entry.runtime_data.coordinators["oven"]
+    await appliances.update("oven", {"cav_unit_on": not shows_on})
+    appliances.client.state.reset_mock()
+    async with coordinator._command_lock:
+        off = asyncio.create_task(
+            hass.services.async_call(
+                "climate", "turn_off", {"entity_id": "climate.oven_upper_oven"}, blocking=True
+            )
+        )
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        coordinator.apply_update(StateUpdate({"cav_unit_on": shows_on}, full=False))
+        appliances.states["oven"]["cav_unit_on"] = True
+    await off
+    appliances.client.set_property.assert_awaited_once_with("oven", "cav_unit_on", False)
+    assert appliances.client.state.await_count == (0 if shows_on else 1)
+
+
+@oven_only
+async def test_turning_off_an_oven_that_shows_off_fails_when_it_cannot_be_read(hass, appliances):
+    appliances.client.state.side_effect = ApiError("Unavailable", status=500)
+    with pytest.raises(HomeAssistantError, match="Unavailable"):
+        await hass.services.async_call(
+            "climate", "turn_off", {"entity_id": "climate.oven_upper_oven"}, blocking=True
+        )
+    appliances.client.set_property.assert_not_awaited()
+
+
+@oven_only
 async def test_settings_chosen_for_a_start_last_while_the_oven_stays_in_remote_ready(
     hass, appliances
 ):
