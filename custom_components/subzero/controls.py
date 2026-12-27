@@ -364,6 +364,8 @@ def control_matches(
     return (
         data.get(f"{prefix}_active") is True
         and end is not None
+        # A timer that has just finished can still report active.
+        and end > requested_at
         and abs((end - requested_at).total_seconds() - value * 60) <= 65
     )
 

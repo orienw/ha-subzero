@@ -1791,6 +1791,31 @@ async def test_timer_ack_without_correct_end_time_is_not_success(
 
 
 @oven_only
+@pytest.mark.parametrize(("complete", "clock_ahead"), [(False, 0), (True, 0), (True, 10)])
+async def test_a_timer_that_just_finished_does_not_confirm_a_one_minute_timer(
+    hass, appliances, complete, clock_ahead
+):
+    await appliances.update(
+        "oven",
+        {
+            "kitchen_timer_active": True,
+            "kitchen_timer_complete": complete,
+            "kitchen_timer_end_time": (
+                dt_util.utcnow() + timedelta(seconds=clock_ahead - 1)
+            ).isoformat(),
+        },
+    )
+    # The cloud acknowledges the write, but the oven ignores it.
+    appliances.behavior["accept"] = False
+    data = {"entity_id": "number.oven_kitchen_timer_1_duration", "value": 1}
+    with pytest.raises(HomeAssistantError, match="did not confirm"):
+        await hass.services.async_call("number", "set_value", data, blocking=True)
+    appliances.behavior["accept"] = True
+    await hass.services.async_call("number", "set_value", data, blocking=True)
+    assert hass.states.get("binary_sensor.oven_kitchen_timer_1_complete").state == "off"
+
+
+@oven_only
 @pytest.mark.parametrize("push", [True, False])
 async def test_timer_restarts_are_confirmed(hass, appliances, push):
     appliances.behavior["push"] = push

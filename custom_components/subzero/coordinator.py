@@ -830,7 +830,7 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
                 self.data, self.device.get("temperature_unit"), {key: value}, pending
             )
         # A timer restarted for the same length already matches, so only a new end or a
-        # status read shows that it restarted.
+        # status read shows that it restarted. A finished one has to clear for the read.
         restart = matched and key in KITCHEN_TIMERS and value > 0
         end_key = f"{KITCHEN_TIMERS[key]}_end_time" if restart else None
         previous_end = self.data[end_key] if end_key else None
@@ -843,8 +843,8 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
                 self.last_update_success
                 and control_matches(self.data, key, value, requested_at, self.clock_zone)
                 and (
-                    read
-                    or end_key is None
+                    end_key is None
+                    or (read and self.data.get(f"{KITCHEN_TIMERS[key]}_complete") is not True)
                     or dt_util.as_utc(appliance_datetime(self.data[end_key], self.clock_zone))
                     != dt_util.as_utc(appliance_datetime(previous_end, self.clock_zone))
                 )
