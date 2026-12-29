@@ -2230,6 +2230,24 @@ async def test_failed_cancel_is_not_confirmed_by_a_cycle_already_off(hass, appli
 
 
 @dishwasher_only
+@pytest.mark.parametrize("status", [None, False, 900])
+async def test_failed_cancel_with_unusable_status_keeps_cloud_error(appliances, status):
+    await appliances.update("dishwasher", {"wash_cycle_on": False, "wash_status": 5})
+    # The next full read still reports the cycle off, but no usable wash status.
+    state = appliances.states["dishwasher"]
+    if status is None:
+        state.pop("wash_status")
+    else:
+        state["wash_status"] = status
+    appliances.client.set_property.side_effect = ApiError("Sub-Zero returned HTTP 503.")
+    appliances.client.state.reset_mock()
+    coordinator = appliances.entry.runtime_data.coordinators["dishwasher"]
+    with pytest.raises(HomeAssistantError, match="HTTP 503"):
+        await coordinator.async_cancel_wash()
+    appliances.client.state.assert_awaited_with("dishwasher")
+
+
+@dishwasher_only
 @pytest.mark.parametrize("status", [2, 5, 7])
 async def test_cancel_ack_while_still_cancellable_is_not_success(hass, appliances, status):
     await appliances.update("dishwasher", {"wash_cycle_on": False, "wash_status": status})
