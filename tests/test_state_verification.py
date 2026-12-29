@@ -586,6 +586,45 @@ async def test_a_pushed_property_is_published_only_when_the_published_type_keeps
 # Snapshots during a read
 
 
+@pytest.mark.parametrize("background", [False, True])
+async def test_older_snapshot_during_a_read_cannot_override_its_reply(
+    hass, fridge, dated_snapshots, background
+):
+    coordinator, client = fridge
+    fresh, older = dated_snapshots
+    events = []
+    coordinator.async_add_event_listener(events.append)
+    # Neither clock was known when the snapshot arrived. The reply supplies both.
+    read_during(
+        coordinator,
+        client,
+        snapshot(older, notifs=[alert(1)]),
+        partial(ref_set_temp=39),
+        reply=fresh,
+    )
+    if background:
+        await coordinator.async_verify_state()
+    else:
+        await coordinator.async_read_status()
+    assert hass.states.get(DOOR).state == "on"
+    assert coordinator.data["uptime"] == fresh["uptime"]
+    assert hass.states.get(SETPOINT).state == "39"
+    assert [event["code"] for event in events] == [101]
+
+
+@pytest.mark.parametrize(
+    "change", [{"time": None}, {"uptime": "13:00:00"}, {"time": "2025-01-01T12:00:00+00:00"}]
+)
+async def test_concurrent_snapshot_stands_unless_both_clocks_regress(
+    fridge, dated_snapshots, change
+):
+    coordinator, client = fridge
+    fresh, older = dated_snapshots
+    read_during(coordinator, client, snapshot(older, **change), reply=fresh)
+    await coordinator.async_read_status()
+    assert coordinator.data["ref_door_ajar"] is False
+
+
 @pytest.mark.parametrize("complete", [False, True])
 async def test_failed_read_with_concurrent_snapshot_fails_without_marking_unavailable(
     hass, freezer, loaded, fridge, complete
