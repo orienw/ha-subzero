@@ -274,7 +274,7 @@ Home Assistant raises a repair warning when Firebase appliance alerts fail three
 
 - `confirmed_at`: ISO timestamp when the state was confirmed.
 
-Concurrent callers share reads, and canceling one caller does not interrupt a read needed by others. If a live update arrives during a read, its values take precedence over the reply unless Home Assistant [skips them as out of order](#live-updates-periodic-checks-and-availability). The read can succeed even when a delayed update supplies an older value.
+Concurrent callers share reads, and canceling one caller does not interrupt a read needed by others. If a live update arrives during a read, its values take precedence over the reply unless Home Assistant [skips them as out of order](#live-updates-periodic-checks-and-availability). A full snapshot for the same model is skipped during this merge if its clock and uptime are both at least a minute behind the reply. A delayed update without that evidence can still supply an older value.
 
 If the live connection changes while the read is in flight, the reply's state is discarded so an older reply cannot overwrite newer state. The action fails (stopping an automation unless `continue_on_error` is enabled) if the read fails, the live connection changes during the read, or the reply carries no usable state. A status reply that omits an optional key does not fail the action.
 
