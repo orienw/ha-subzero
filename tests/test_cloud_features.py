@@ -1565,6 +1565,41 @@ async def test_queued_dismiss_spares_a_restart_reported_before_the_flag_clears(h
 
 
 @oven_only
+@pytest.mark.parametrize("retry", [False, True], ids=["before-write", "on-retry"])
+async def test_dismiss_recognizes_the_same_timer_end_in_utc(hass, appliances, retry):
+    await appliances.update(
+        "oven",
+        {
+            "kitchen_timer_active": True,
+            "kitchen_timer_complete": True,
+            "kitchen_timer_end_time": "2025-01-01T12:00:00-08:00",
+        },
+    )
+    # The status read before the first write or after a failed one reports the same end.
+    appliances.states["oven"]["kitchen_timer_end_time"] = "2025-01-01T20:00:00+00:00"
+    client = appliances.client
+    if retry:
+        original = client.set_property.side_effect
+
+        async def write(device_id, key, value):
+            if client.set_property.await_count == 1:
+                raise ApiError("Sub-Zero returned HTTP 503.")
+            await original(device_id, key, value)
+
+        client.set_property.side_effect = write
+    else:
+        client.push_connected = False
+
+    await hass.services.async_call(
+        "button", "press", {"entity_id": "button.oven_dismiss_kitchen_timer_1"}, blocking=True
+    )
+    assert client.set_property.await_args_list == [call("oven", "kitchen_timer_duration", 0)] * (
+        2 if retry else 1
+    )
+    assert hass.states.get("binary_sensor.oven_kitchen_timer_1_complete").state == "off"
+
+
+@oven_only
 @pytest.mark.parametrize(
     ("service", "data"),
     [

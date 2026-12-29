@@ -706,18 +706,28 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
             # may during a delayed start.
             await self._async_write({"wash_cycle_on": False}, force=True)
 
+    def _timer_end_changed(self, end_key: str, previous: str | None) -> bool:
+        """Compare timer ends by instant, even if a status read reports a different offset."""
+        current = self.data.get(end_key)
+        before = appliance_datetime(previous, self.clock_zone)
+        after = appliance_datetime(current, self.clock_zone)
+        if before is None or after is None:
+            return current != previous
+        return dt_util.as_utc(after) != dt_util.as_utc(before)
+
     async def async_dismiss_timer(self, key: str, *, running: bool = False) -> None:
         """Clear a finished timer, or stop one that was running when asked.
 
         A timer that was finished when asked is not stopped if it restarts first.
         """
         prefix = KITCHEN_TIMERS[key]
-        ended = self.data.get(f"{prefix}_end_time")
+        end_key = f"{prefix}_end_time"
+        ended = self.data.get(end_key)
         async with self._command():
             active = self.data.get(f"{prefix}_active") is True
             # A restart can report its new end before the completion flag clears.
             finished = self.data.get(f"{prefix}_complete") is True and not (
-                active and self.data.get(f"{prefix}_end_time") != ended
+                active and self._timer_end_changed(end_key, ended)
             )
             if not finished and not (running and active):
                 raise ServiceValidationError(
@@ -845,8 +855,7 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
                 and (
                     end_key is None
                     or (read and self.data.get(f"{KITCHEN_TIMERS[key]}_complete") is not True)
-                    or dt_util.as_utc(appliance_datetime(self.data[end_key], self.clock_zone))
-                    != dt_util.as_utc(appliance_datetime(previous_end, self.clock_zone))
+                    or self._timer_end_changed(end_key, previous_end)
                 )
             ):
                 confirmed.set()
@@ -903,7 +912,8 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
         last_error: ApiError | None = None
         timer = KITCHEN_TIMERS.get(key) if value == 0 else None
         dismissing = self.data.get(f"{timer}_complete") is True
-        ended = self.data.get(f"{timer}_end_time")
+        end_key = f"{timer}_end_time"
+        ended = self.data.get(end_key)
         for attempt in range(3):
             await self._async_confirm_command_generation()
             if not self.last_update_success:
@@ -915,7 +925,7 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
                 and self.data.get(f"{timer}_active") is True
                 and (
                     self.data.get(f"{timer}_complete") is not True
-                    or self.data.get(f"{timer}_end_time") != ended
+                    or self._timer_end_changed(end_key, ended)
                 )
             ):
                 # The finished timer is gone, and one started since is not to be stopped.
