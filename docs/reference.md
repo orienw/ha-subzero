@@ -158,7 +158,7 @@ To enable **Remote ready**, hold **ENTER** on the dishwasher for five seconds, t
 
 **Start wash cycle** uses the cycle, delay, and options currently set on the dishwasher. It is available only when the wash cycle is off, no delayed start is waiting, **Remote ready** is on, the door is closed, and **Mode** is not `Sabbath`.
 
-**Cancel wash cycle** is available while a wash is running or drying, or while **Wash status** is `Delayed`. Some dishwashers do not report `Delayed` for a delayed start set remotely, so cancel those at the dishwasher. When canceling a delayed start, confirmation also requires the active delay to clear.
+**Cancel wash cycle** is available while a wash is running or drying, or while **Wash status** is `Delayed`. Some dishwashers do not report `Delayed` for a delayed start set remotely, so cancel those at the dishwasher. Cancellation is confirmed when the cycle reports off, any active delay clears, and the status no longer shows Running, Drying, or Delayed.
 
 **Wash status** reports `Idle`, `Start pending`, `Running`, `Restart pending`, `Cancel pending`, `Drying`, `Complete`, `Delayed`, or `Error`. Some dishwashers report `Start pending` whenever they are idle, so automations waiting for the dishwasher to become idle should accept both `Idle` and `Start pending`. Unknown cycle or status codes show as `unknown`.
 

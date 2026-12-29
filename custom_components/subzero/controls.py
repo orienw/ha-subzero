@@ -354,6 +354,9 @@ def control_matches(
             # A delayed start can report the cycle off while it waits, so the active
             # delay shows that the start took effect and a cancel has not.
             return value
+        if key == "wash_cycle_on" and value is False and wash_cancel_enabled(data):
+            # The cycle can already report off while drying or waiting for a delay.
+            return False
         return data.get(key) == value and isinstance(data.get(key), bool) == isinstance(value, bool)
     prefix = KITCHEN_TIMERS[key]
     if value == 0:

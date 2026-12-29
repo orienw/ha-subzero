@@ -2230,6 +2230,34 @@ async def test_failed_cancel_is_not_confirmed_by_a_cycle_already_off(hass, appli
 
 
 @dishwasher_only
+@pytest.mark.parametrize("status", [2, 5, 7])
+async def test_cancel_ack_while_still_cancellable_is_not_success(hass, appliances, status):
+    await appliances.update("dishwasher", {"wash_cycle_on": False, "wash_status": status})
+    # The cloud acknowledges the write but the appliance does not change state.
+    appliances.behavior["accept"] = False
+    entity_id = "button.dishwasher_cancel_wash_cycle"
+    with pytest.raises(HomeAssistantError, match="did not confirm"):
+        await hass.services.async_call("button", "press", {"entity_id": entity_id}, blocking=True)
+    assert (
+        appliances.client.set_property.await_args_list
+        == [call("dishwasher", "wash_cycle_on", False)] * 3
+    )
+    assert hass.states.get(entity_id).state != "unavailable"
+
+
+@dishwasher_only
+async def test_drying_cancel_confirmed_by_status_read(hass, appliances):
+    await appliances.update("dishwasher", {"wash_cycle_on": False, "wash_status": 5})
+    appliances.behavior["push"] = False
+    appliances.client.state.reset_mock()
+    entity_id = "button.dishwasher_cancel_wash_cycle"
+    await hass.services.async_call("button", "press", {"entity_id": entity_id}, blocking=True)
+    appliances.client.set_property.assert_awaited_once_with("dishwasher", "wash_cycle_on", False)
+    appliances.client.state.assert_awaited_once_with("dishwasher")
+    assert hass.states.get(entity_id).state == "unavailable"
+
+
+@dishwasher_only
 async def test_queued_cancel_rechecks_the_wash_status(appliances):
     await appliances.update("dishwasher", {"wash_cycle_on": True, "wash_status": 2})
     coordinator = appliances.entry.runtime_data.coordinators["dishwasher"]
