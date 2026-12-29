@@ -1083,7 +1083,7 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
             # what arrived since. The events in its history still happened.
             self._process_events(reply, history=True)
             return StateRead(request, None, epoch=pending.epoch)
-        data = pending.merge(reply, self.data)
+        data = pending.merge(reply, self.data, self.clock_zone)
         confirmed_at = None
         if self._confirm_state(data):
             confirmed_at = self.confirmed_at
@@ -1247,7 +1247,7 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
                 # includes a type the snapshot omitted and state already knew.
                 recorded = updated
         if properties and self._active_read is not None:
-            self._active_read.record_update(recorded, replace=replace)
+            self._active_read.record_update(recorded, full=update.full, replace=replace)
         if self.last_update_success or update.full:
             if update.full and not replace:
                 self._count_snapshot_flips(update, properties, updated)

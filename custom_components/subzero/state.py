@@ -103,33 +103,36 @@ class PendingRead:
 
     def __init__(self, epoch: int) -> None:
         self.epoch = epoch
-        self.pushed: dict = {}
+        self._updates: list[tuple[dict, bool]] = []
         self.error: Exception | None = None
 
     def fail(self, error: Exception) -> None:
         self.error = error
 
-    def record_update(self, properties: dict, *, replace: bool) -> None:
+    def record_update(self, properties: dict, *, full: bool, replace: bool) -> None:
         if replace:
             # A snapshot that replaced state also replaces what was pushed before it.
-            self.pushed = {}
-        self.pushed.update(properties)
+            self._updates.clear()
+        self._updates.append((properties, full))
 
-    def merge(self, reply: dict, known: dict) -> dict:
-        """Lay the updates pushed during the read over its reply.
-
-        Nothing orders a reply against an update that arrived while it was in flight,
-        so the update stands.
-        """
-        model = self.pushed.get("appliance_model")
+    def merge(self, reply: dict, known: dict, zone: tzinfo | None) -> dict:
+        """Keep concurrent updates unless both clocks place a snapshot before the reply."""
+        pushed = {}
+        for properties, full in self._updates:
+            # The reply was not available when the snapshot first arrived. Its alerts
+            # were processed then, independently of which readings survive this merge.
+            if full and snapshot_is_older(properties, reply, zone):
+                continue
+            pushed.update(properties)
+        model = pushed.get("appliance_model")
         # A reply for another model than the one pushed during the read is not used.
         base = reply if not model or model == reply.get("appliance_model") else {}
         merged = {
             **{key: value for key, value in base.items() if key in STATE_KEYS},
-            **self.pushed,
+            **pushed,
         }
         if "notifs" in base:
-            merged["notifs"] = [*notification_records(base), *self.pushed.get("notifs", [])]
+            merged["notifs"] = [*notification_records(base), *pushed.get("notifs", [])]
         return discard_excluded(merged, known)
 
 
