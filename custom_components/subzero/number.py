@@ -91,7 +91,14 @@ class _SubZeroNumber(SubZeroEntity, NumberEntity):
     async def async_set_native_value(self, value: float) -> None:
         if not is_finite_number(value):
             raise ServiceValidationError("Enter a valid number.")
-        await self.coordinator.async_set_properties({self.entity_description.key: round(value)})
+        key = self.entity_description.key
+        setting = round(value)
+        if key in KITCHEN_TIMERS and setting == 0:
+            # Clearing a finished timer must spare one started while this write waits.
+            if self.coordinator.data.get(f"{KITCHEN_TIMERS[key]}_complete") is True:
+                await self.coordinator.async_dismiss_timer(key, allow_idle=True)
+                return
+        await self.coordinator.async_set_properties({key: setting})
 
 
 class SubZeroTemperatureNumber(_SubZeroNumber):

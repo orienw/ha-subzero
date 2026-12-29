@@ -1511,7 +1511,14 @@ async def test_dismiss_button_stops_a_running_timer(hass, appliances, prefix, su
 
 
 @oven_only
-async def test_queued_timer_dismiss_spares_a_restarted_timer(hass, appliances):
+@pytest.mark.parametrize(
+    "dismiss",
+    [
+        ("button", "press", {"entity_id": "button.oven_dismiss_kitchen_timer_1"}),
+        ("number", "set_value", {"entity_id": "number.oven_kitchen_timer_1_duration", "value": 0}),
+    ],
+)
+async def test_queued_timer_dismiss_spares_a_restarted_timer(hass, appliances, dismiss):
     await appliances.update("oven", {"kitchen_timer_active": False, "kitchen_timer_complete": True})
     coordinator = appliances.entry.runtime_data.coordinators["oven"]
     async with coordinator._command_lock:
@@ -1523,7 +1530,7 @@ async def test_queued_timer_dismiss_spares_a_restarted_timer(hass, appliances):
                     "set_value",
                     {"entity_id": "number.oven_kitchen_timer_1_duration", "value": 5},
                 ),
-                ("button", "press", {"entity_id": "button.oven_dismiss_kitchen_timer_1"}),
+                dismiss,
             )
         ]
         await asyncio.sleep(0)
@@ -1532,6 +1539,29 @@ async def test_queued_timer_dismiss_spares_a_restarted_timer(hass, appliances):
     with pytest.raises(ServiceValidationError, match="has not finished"):
         await tasks[1]
     appliances.client.set_property.assert_awaited_once_with("oven", "kitchen_timer_duration", 5)
+
+
+@oven_only
+async def test_two_queued_zeroes_clear_a_finished_timer_once(hass, appliances):
+    await appliances.update("oven", {"kitchen_timer_active": False, "kitchen_timer_complete": True})
+    coordinator = appliances.entry.runtime_data.coordinators["oven"]
+    async with coordinator._command_lock:
+        tasks = [
+            asyncio.create_task(
+                hass.services.async_call(
+                    "number",
+                    "set_value",
+                    {"entity_id": "number.oven_kitchen_timer_1_duration", "value": 0},
+                    blocking=True,
+                )
+            )
+            for _ in range(2)
+        ]
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+    await asyncio.gather(*tasks)
+    appliances.client.set_property.assert_awaited_once_with("oven", "kitchen_timer_duration", 0)
+    assert hass.states.get("binary_sensor.oven_kitchen_timer_1_complete").state == "off"
 
 
 @oven_only

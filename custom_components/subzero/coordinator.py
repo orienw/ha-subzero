@@ -715,7 +715,9 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
             return current != previous
         return dt_util.as_utc(after) != dt_util.as_utc(before)
 
-    async def async_dismiss_timer(self, key: str, *, running: bool = False) -> None:
+    async def async_dismiss_timer(
+        self, key: str, *, running: bool = False, allow_idle: bool = False
+    ) -> None:
         """Clear a finished timer, or stop one that was running when asked.
 
         A timer that was finished when asked is not stopped if it restarts first.
@@ -724,6 +726,9 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
         end_key = f"{prefix}_end_time"
         ended = self.data.get(end_key)
         async with self._command():
+            # Setting the duration to zero still succeeds if an earlier command cleared it.
+            if allow_idle and control_matches(self.data, key, 0, dt_util.utcnow(), self.clock_zone):
+                return
             active = self.data.get(f"{prefix}_active") is True
             # A restart can report its new end before the completion flag clears.
             finished = self.data.get(f"{prefix}_complete") is True and not (
