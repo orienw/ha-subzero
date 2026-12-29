@@ -96,7 +96,7 @@ class _SubZeroNumber(SubZeroEntity, NumberEntity):
         if key in KITCHEN_TIMERS and setting == 0:
             # Clearing a finished timer must spare one started while this write waits.
             if self.coordinator.data.get(f"{KITCHEN_TIMERS[key]}_complete") is True:
-                await self.coordinator.async_dismiss_timer(key)
+                await self.coordinator.async_dismiss_timer(key, allow_idle=True)
                 return
         await self.coordinator.async_set_properties({key: setting})
 

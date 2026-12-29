@@ -706,7 +706,9 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
             # may during a delayed start.
             await self._async_write({"wash_cycle_on": False}, force=True)
 
-    async def async_dismiss_timer(self, key: str, *, running: bool = False) -> None:
+    async def async_dismiss_timer(
+        self, key: str, *, running: bool = False, allow_idle: bool = False
+    ) -> None:
         """Clear a finished timer, or stop one that was running when asked.
 
         A timer that was finished when asked is not stopped if it restarts first.
@@ -714,6 +716,9 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
         prefix = KITCHEN_TIMERS[key]
         ended = self.data.get(f"{prefix}_end_time")
         async with self._command():
+            # Setting the duration to zero still succeeds if an earlier command cleared it.
+            if allow_idle and control_matches(self.data, key, 0, dt_util.utcnow(), self.clock_zone):
+                return
             active = self.data.get(f"{prefix}_active") is True
             # A restart can report its new end before the completion flag clears.
             finished = self.data.get(f"{prefix}_complete") is True and not (
