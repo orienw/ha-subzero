@@ -916,6 +916,26 @@ async def test_manual_request_during_background_read_reports_its_own_failure(has
     assert not coordinator.last_update_success
     assert "Manual read failed" in str(coordinator.last_exception)
     assert hass.states.get(DOOR).state == "unavailable"
+    coordinator.start_recovery.assert_called_once_with()
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_failed_refresh_starts_recovery_once_even_if_cancelled(hass, fridge, cancel):
+    coordinator, client = fridge
+    coordinator.start_recovery = Mock()
+    reading, release = blocked_read(client, error=ApiError("Refresh failed"))
+    refresh = asyncio.create_task(coordinator.async_refresh())
+    await asyncio.wait_for(reading.wait(), 1)
+    if cancel:
+        refresh.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await refresh
+    release.set()
+    if not cancel:
+        await refresh
+    await coordinator._read_task
+    await hass.async_block_till_done()
+    coordinator.start_recovery.assert_called_once_with()
 
 
 async def test_cancelled_queued_manual_read_does_not_change_later_background_failure_policy(

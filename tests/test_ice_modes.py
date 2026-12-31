@@ -122,8 +122,10 @@ async def test_failed_confirmation_read_recovers_without_a_push(hass, cloud_appl
 
     client.set_property.assert_awaited_once_with("appliance", "night_ice_on", False)
     assert not cloud_appliance.coordinator.last_update_success
+    # The read can finish immediately, before its callback starts recovery.
+    await asyncio.sleep(0)
     recovery = cloud_appliance.coordinator._recovery_task
-    assert not recovery.done()
+    assert recovery is not None and not recovery.done()
     responding.set()
     await recovery
 

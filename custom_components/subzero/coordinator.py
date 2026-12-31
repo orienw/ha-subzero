@@ -985,24 +985,16 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
             await self.async_refresh()
 
     @callback
-    def _notify_read_error(self, error: Exception | None) -> None:
-        if error is None:
-            return
-        if isinstance(error, ConfigEntryAuthFailed):
-            self.entry.async_start_reauth(self.hass)
-        elif self.entry.state is ConfigEntryState.LOADED:
-            self.start_recovery_if_needed()
-
-    @callback
     def _async_read_finished(self, task: asyncio.Task[StateRead]) -> None:
+        """Consider recovery once per read, even when all callers cancelled."""
         if task.cancelled() or task.exception() is not None:
             return
-        self._notify_read_error(task.result().error)
+        if task.result().error is not None and self.entry.state is ConfigEntryState.LOADED:
+            self.start_recovery_if_needed()
 
     async def async_refresh(self) -> None:
         """Read status once and publish its outcome."""
-        result = await self._async_read_result()
-        self._notify_read_error(result.error)
+        await self._async_read_result()
 
     async def async_request_refresh(self) -> None:
         """Wait for a completed read rather than a debounced request."""
@@ -1036,7 +1028,6 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
         """Confirm state with a read that starts after this call."""
         result = await self._async_read_result()
         if error := result.error:
-            self._notify_read_error(error)
             raise HomeAssistantError(str(error)) from error
         if result.epoch != self._push.epoch:
             raise HomeAssistantError(
@@ -1101,6 +1092,8 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
             ):
                 return result
             self.async_set_update_error(error)
+            if isinstance(error, ConfigEntryAuthFailed):
+                self.entry.async_start_reauth(self.hass)
             return result
         self.unrecognized_keys.update(reply.keys() - STATE_KEYS)
         if pending.epoch != self._push.epoch:
@@ -1167,9 +1160,7 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
                         raise UpdateFailed(
                             "The appliance state was not reconfirmed after reconnecting."
                         )
-                except ConfigEntryAuthFailed as error:
-                    self.async_set_update_error(error)
-                    self.entry.async_start_reauth(self.hass)
+                except ConfigEntryAuthFailed:
                     return
                 except Exception as error:
                     if self.last_update_success and self._push.established:

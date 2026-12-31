@@ -2162,9 +2162,13 @@ async def test_shared_recovery_read_survives_stream_changes_and_stops_on_unload(
 async def test_recovery_auth_failure_starts_reauthentication(hass, loaded):
     entry, client, updates, _, _ = loaded
     client.state.side_effect = InvalidAuth("Expired")
-    await updates.put(("test-fridge", ApiError("Disconnected")))
-    await updates.put(ChannelOpened())
-    await hass.async_block_till_done()
+    with patch.object(entry, "async_start_reauth", wraps=entry.async_start_reauth) as reauth:
+        await updates.put(("test-fridge", ApiError("Disconnected")))
+        await updates.put(ChannelOpened())
+        await hass.async_block_till_done()
+        # Include requests from the background read's queued completion callbacks.
+        await asyncio.sleep(0)
+        reauth.assert_called_once_with(hass)
     assert hass.states.get("binary_sensor.kitchen_refrigerator_door").state == "unavailable"
     context = hass.config_entries.flow.async_progress_by_handler(DOMAIN)[0]["context"]
     assert context["source"] == "reauth"
