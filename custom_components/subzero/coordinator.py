@@ -30,6 +30,7 @@ import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from contextlib import asynccontextmanager
 from datetime import datetime, tzinfo
+from enum import Enum, auto
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
@@ -117,6 +118,17 @@ def _unconfirmed(command_error: ApiError | None) -> HomeAssistantError:
     return HomeAssistantError(message)
 
 
+class _Channel(Enum):
+    CLOSED = auto()
+    # An update arrived, possibly through the previous connection's open.
+    INFERRED = auto()
+    ACCEPTED = auto()
+    OFFLINE = auto()
+    # The stream ended after an offline report. Resume status checks, but
+    # still ignore delayed readings until Sub-Zero accepts a new open.
+    PREVIOUSLY_OFFLINE = auto()
+
+
 class PushLink:
     """Track whether live updates are established for one appliance.
 
@@ -136,16 +148,24 @@ class PushLink:
         self._grace_seconds = grace_seconds
         self.error: Exception | None = None
         self.epoch = 0
-        # The appliance's update channel is open on the current connection.
-        self.channel_open = False
-        # Sub-Zero accepted that open. An update can show the channel open sooner, but may
-        # come through an earlier connection's open, which lapses.
-        self.open_accepted = False
-        # The channel was refused on a working stream because the appliance is offline.
-        self.channel_refused = False
-        # Only an accepted open clears this, even if intervening retries fail differently.
-        self.awaiting_reopen = False
+        self._channel = _Channel.CLOSED
         self._grace_task: asyncio.Task | None = None
+
+    @property
+    def channel_open(self) -> bool:
+        return self._channel in (_Channel.INFERRED, _Channel.ACCEPTED)
+
+    @property
+    def open_accepted(self) -> bool:
+        return self._channel is _Channel.ACCEPTED
+
+    @property
+    def offline(self) -> bool:
+        return self._channel is _Channel.OFFLINE
+
+    @property
+    def awaiting_reopen(self) -> bool:
+        return self._channel in (_Channel.OFFLINE, _Channel.PREVIOUSLY_OFFLINE)
 
     @property
     def established(self) -> bool:
@@ -164,9 +184,7 @@ class PushLink:
         first = self.error is None
         self.error = error
         # Channels belong to the connection that ended.
-        self.channel_open = False
-        self.open_accepted = False
-        self.channel_refused = False
+        self._channel = _Channel.PREVIOUSLY_OFFLINE if self.awaiting_reopen else _Channel.CLOSED
         advanced = first or lost
         if advanced:
             # A failed attempt that delivered nothing cannot have changed state.
@@ -177,30 +195,27 @@ class PushLink:
 
     def channel_failed(self, error: ApiError) -> None:
         """Record that the appliance's update channel was refused."""
-        if isinstance(error, ApplianceOffline) and not self.awaiting_reopen:
-            # A read started before the appliance went offline may be stale.
-            self.epoch += 1
-            self.awaiting_reopen = True
+        if self.awaiting_reopen or isinstance(error, ApplianceOffline):
+            if not self.awaiting_reopen:
+                # A read started before the appliance went offline may be stale.
+                self.epoch += 1
+            self._channel = _Channel.OFFLINE
+        else:
+            # Reads can keep the appliance available after any other failure.
+            self._channel = _Channel.CLOSED
         self.error = error
-        self.channel_open = False
-        self.open_accepted = False
-        # Reads can keep the appliance available after any other failure.
-        self.channel_refused = self.awaiting_reopen
         self.cancel_grace()
 
     def channel_opened(self, *, accepted: bool = True) -> bool:
         """Record that the appliance's channel is open, and return whether that is news."""
-        self.awaiting_reopen = False
-        self.channel_refused = False
-        if self.channel_open and (self.open_accepted or not accepted):
+        if self.open_accepted or (not accepted and self._channel is not _Channel.CLOSED):
             return False
-        if self.channel_open and self.error is None:
+        if self._channel is _Channel.INFERRED and self.error is None:
             # Changes may have been missed since the update that arrived first.
             self.error = ApiError("Sub-Zero's live updates have just started.")
             if not self.in_grace:
                 self._start_grace()
-        self.channel_open = True
-        self.open_accepted = accepted
+        self._channel = _Channel.ACCEPTED if accepted else _Channel.INFERRED
         # A read from before the channel opened cannot confirm what it delivers.
         self.epoch += 1
         return True
@@ -227,7 +242,7 @@ class PushLink:
 
     def extend_grace(self) -> None:
         """Keep fresh state available while a status read has yet to confirm it."""
-        if self.error is not None or (self.channel_open and not self.open_accepted):
+        if self.error is not None or self._channel is _Channel.INFERRED:
             self._start_grace()
 
     def cancel_grace(self) -> None:
@@ -242,9 +257,9 @@ class PushLink:
     async def _grace(self) -> None:
         await asyncio.sleep(self._grace_seconds)
         self._grace_task = None
-        if not self.open_accepted:
+        if self._channel is _Channel.INFERRED:
             # Any update that showed the channel open no longer speaks for it.
-            self.channel_open = False
+            self._channel = _Channel.CLOSED
             self.unconfirm(ApiError("Sub-Zero's live updates have not started."))
         if self.error is not None:
             self._on_expire(self.error)
@@ -337,18 +352,13 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
 
     @property
     def waiting_for_push(self) -> bool:
-        if self._push.channel_refused:
+        if self._push.offline:
             return False
         return not self._push.established or not self._push.open_accepted
 
     @property
     def can_verify_state(self) -> bool:
-        if self._sign_in_failed:
-            return False
-        return self.last_update_success or (
-            not self._push.channel_refused
-            and not isinstance(self.last_exception, ConfigEntryAuthFailed | InvalidAuth)
-        )
+        return not self._sign_in_failed and (self.last_update_success or not self._push.offline)
 
     @callback
     def start_recovery(self) -> None:

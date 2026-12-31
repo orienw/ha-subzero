@@ -42,7 +42,7 @@ async def test_first_loss_transitions(lost_flag, can_grace, expected_in_grace, e
     assert not link.in_grace
     assert not link.expired
     assert link.epoch == 0
-    assert not link.channel_refused
+    assert not link.offline
 
     err = ApiError("Stream disconnected")
     advanced = link.fail(err, lost=lost_flag, can_grace=can_grace)
@@ -206,11 +206,11 @@ async def test_confirm_transitions(
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
-async def test_refused_channel_needs_a_read_after_it_reopens():
+async def test_offline_appliance_needs_a_read_after_its_channel_reopens():
     link, expired, tasks = make_link(grace_seconds=10)
     link.channel_failed(ApplianceOffline())
     assert not link.established
-    assert link.channel_refused
+    assert link.offline
     assert not link.channel_open
     assert link.expired
     assert link.epoch == 1
@@ -220,7 +220,7 @@ async def test_refused_channel_needs_a_read_after_it_reopens():
         assert not link.established
         assert link.in_grace
         link.channel_opened()
-        assert not link.channel_refused
+        assert not link.offline
         # A read from before the channel opened is no longer current.
         assert link.epoch == 2
         assert not link.established
@@ -242,21 +242,33 @@ async def test_only_an_offline_report_invalidates_a_read_on_an_open_channel(offl
     link.channel_failed(error)
     assert link.epoch == epoch + int(offline)
     # Only an offline appliance has nothing for status checks to read.
-    assert link.channel_refused is offline
+    assert link.offline is offline
     assert not link.channel_open
     link.channel_failed(error)
     assert link.epoch == epoch + int(offline)
 
 
-async def test_stream_failure_replaces_a_refused_channel():
+async def test_stream_failure_allows_reads_but_still_requires_an_accepted_reopen():
     link, _, tasks = make_link()
     link.channel_failed(ApplianceOffline())
+    # Delayed updates cannot establish a channel after an offline report.
+    assert not link.channel_opened(accepted=False)
     advanced = link.fail(ApiError("Stream disconnected"), lost=True, can_grace=True)
     assert advanced
-    assert not link.channel_refused
+    assert not link.channel_opened(accepted=False)
+    assert not link.offline
+    assert link.awaiting_reopen
     assert not link.channel_open
     assert link.epoch == 2
     assert tasks == []
+
+    # A different failure on the new stream still leaves the appliance offline.
+    link.channel_failed(ApiError("Open timed out"))
+    assert link.offline
+    assert link.awaiting_reopen
+    assert link.epoch == 2
+    link.channel_opened()
+    assert not link.awaiting_reopen
 
 
 async def test_read_on_a_returned_stream_needs_the_channel_open_to_confirm():
