@@ -1457,7 +1457,10 @@ async def test_dismiss_button_clears_a_finished_timer(hass, appliances, prefix, 
     entity_id = f"button.oven_dismiss_kitchen_timer{suffix}"
     complete = f"binary_sensor.oven_kitchen_timer{suffix}_complete"
     assert hass.states.get(entity_id).state == "unavailable"
-    await appliances.update("oven", {f"{prefix}_active": active, f"{prefix}_complete": True})
+    # A completion flag alone is not enough to validate a zero-duration write.
+    await appliances.update("oven", {f"{prefix}_active": None, f"{prefix}_complete": True})
+    assert hass.states.get(entity_id).state == "unavailable"
+    await appliances.update("oven", {f"{prefix}_active": active})
     assert hass.states.get(entity_id).state != "unavailable"
     await hass.services.async_call("button", "press", {"entity_id": entity_id}, blocking=True)
     appliances.client.set_property.assert_awaited_once_with("oven", f"{prefix}_duration", 0)

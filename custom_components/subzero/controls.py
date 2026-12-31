@@ -330,7 +330,7 @@ class KitchenTimer:
 
     @property
     def can_dismiss(self) -> bool:
-        return self.active is True or self.complete
+        return self.active is not None and (self.active or self.complete)
 
     def end_changed(self, previous: KitchenTimer, zone: tzinfo | None) -> bool:
         """Compare instants even if a status read reports a different offset."""
