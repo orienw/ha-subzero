@@ -1,6 +1,6 @@
 """Refrigeration setpoints, oven probe targets, and kitchen timers."""
 
-from datetime import UTC, datetime, timedelta
+from datetime import datetime
 
 from homeassistant.components.number import (
     NumberDeviceClass,
@@ -17,14 +17,13 @@ from homeassistant.helpers.event import async_track_point_in_utc_time
 from . import SubZeroConfigEntry
 from .const import KITCHEN_TIMERS
 from .controls import (
-    appliance_datetime,
+    KitchenTimer,
     crisper_manual_enabled,
     freezer_setpoint_enabled,
     is_finite_number,
     probe_setpoint_enabled,
     supports_control,
     temperature_range,
-    timer_minutes,
 )
 from .entity import SubZeroEntity, async_setup_entities
 
@@ -94,10 +93,8 @@ class _SubZeroNumber(SubZeroEntity, NumberEntity):
         key = self.entity_description.key
         setting = round(value)
         if key in KITCHEN_TIMERS and setting == 0:
-            # Clearing a finished timer must spare one started while this write waits.
-            if self.coordinator.data.get(f"{KITCHEN_TIMERS[key]}_complete") is True:
-                await self.coordinator.async_dismiss_timer(key, allow_idle=True)
-                return
+            await self.coordinator.async_dismiss_timer(key, allow_idle=True)
+            return
         await self.coordinator.async_set_properties({key: setting})
 
 
@@ -151,6 +148,10 @@ class SubZeroTemperatureNumber(_SubZeroNumber):
 class SubZeroKitchenTimerNumber(_SubZeroNumber):
     _cancel_countdown: CALLBACK_TYPE | None = None
 
+    @property
+    def _timer(self) -> KitchenTimer:
+        return KitchenTimer(self.coordinator.data, self.entity_description.key)
+
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
         self.async_on_remove(self._stop_countdown)
@@ -171,17 +172,11 @@ class SubZeroKitchenTimerNumber(_SubZeroNumber):
     def _schedule_countdown(self) -> None:
         """Update a running kitchen timer's minutes left as each one passes."""
         self._stop_countdown()
-        key = self.entity_description.key
-        prefix = KITCHEN_TIMERS[key]
-        data = self.coordinator.data
-        end = appliance_datetime(data.get(f"{prefix}_end_time"), self.coordinator.clock_zone)
-        minutes = timer_minutes(data, key, self.coordinator.clock_zone)
-        if data.get(f"{prefix}_active") is not True or end is None or not minutes:
-            return
-        # In UTC, since a time read in a zone with daylight saving steps by wall clock.
-        self._cancel_countdown = async_track_point_in_utc_time(
-            self.hass, self._count_down, end.astimezone(UTC) - timedelta(minutes=minutes - 1)
-        )
+        _, next_tick = self._timer.countdown(self.coordinator.clock_zone)
+        if next_tick is not None:
+            self._cancel_countdown = async_track_point_in_utc_time(
+                self.hass, self._count_down, next_tick
+            )
 
     @callback
     def _count_down(self, now: datetime) -> None:
@@ -190,10 +185,9 @@ class SubZeroKitchenTimerNumber(_SubZeroNumber):
         self.async_write_ha_state()
 
     @property
-    def native_value(self) -> int | float | None:
-        return timer_minutes(
-            self.coordinator.data, self.entity_description.key, self.coordinator.clock_zone
-        )
+    def native_value(self) -> int | None:
+        minutes, _ = self._timer.countdown(self.coordinator.clock_zone)
+        return minutes
 
     @property
     def available(self) -> bool:
@@ -202,5 +196,5 @@ class SubZeroKitchenTimerNumber(_SubZeroNumber):
         return (
             self.coordinator.last_update_success
             and supports_control(data, key)
-            and type(data.get(f"{KITCHEN_TIMERS[key]}_active")) is bool
+            and self._timer.active is not None
         )

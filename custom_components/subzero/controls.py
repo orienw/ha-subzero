@@ -1,7 +1,7 @@
 """Reported control capabilities, appliance interlocks, and protocol values."""
 
 import math
-from datetime import UTC, datetime, timezone, tzinfo
+from datetime import UTC, datetime, timedelta, timezone, tzinfo
 
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.util import dt as dt_util
@@ -313,19 +313,53 @@ def ice_mode_properties(data: dict, mode: str) -> dict[str, bool]:
     }
 
 
-def timer_minutes(data: dict, key: str, zone: tzinfo | None = None) -> float | None:
-    prefix = KITCHEN_TIMERS[key]
-    if data.get(f"{prefix}_active") is False:
-        return 0
-    if data.get(f"{prefix}_active") is not True:
-        return None
-    end = appliance_datetime(data.get(f"{prefix}_end_time"), zone)
-    if end is not None:
-        # Like the app, a running timer shows the time left on it, in whole minutes
-        # that reach 0 only at the end.
-        return max(0, math.ceil((end - dt_util.utcnow()).total_seconds() / 60))
-    duration = data.get(key)
-    return duration if is_int(duration) and duration >= 0 else None
+class KitchenTimer:
+    """One report from the oven. A finished timer can still be active."""
+
+    def __init__(self, data: dict, key: str) -> None:
+        prefix = KITCHEN_TIMERS[key]
+        active = data.get(f"{prefix}_active")
+        self.active = active if type(active) is bool else None
+        self.complete = data.get(f"{prefix}_complete") is True
+        self.end = data.get(f"{prefix}_end_time")
+        self.duration = data.get(key)
+
+    @property
+    def cleared(self) -> bool:
+        return self.active is False and not self.complete
+
+    @property
+    def can_dismiss(self) -> bool:
+        return self.active is True or self.complete
+
+    def end_changed(self, previous: KitchenTimer, zone: tzinfo | None) -> bool:
+        """Compare instants even if a status read reports a different offset."""
+        before = appliance_datetime(previous.end, zone)
+        after = appliance_datetime(self.end, zone)
+        if before is None or after is None:
+            return self.end != previous.end
+        return dt_util.as_utc(after) != dt_util.as_utc(before)
+
+    def still_finished(self, previous: KitchenTimer, zone: tzinfo | None) -> bool:
+        # A restart can report its new end before the completion flag clears.
+        return self.complete and not (self.active is True and self.end_changed(previous, zone))
+
+    def countdown(self, zone: tzinfo | None) -> tuple[int | None, datetime | None]:
+        """Return whole minutes left and when the displayed value next changes."""
+        if self.active is False:
+            return 0, None
+        if self.active is not True:
+            return None, None
+        end = appliance_datetime(self.end, zone)
+        if end is None:
+            duration = self.duration
+            return (duration if is_int(duration) and duration >= 0 else None), None
+        # Count elapsed minutes across daylight saving changes. Reach zero only at the end.
+        end = end.astimezone(UTC)
+        minutes = math.ceil((end - dt_util.utcnow()).total_seconds() / 60)
+        if minutes <= 0:
+            return 0, None
+        return minutes, end - timedelta(minutes=minutes - 1)
 
 
 def control_matches(
@@ -355,14 +389,13 @@ def control_matches(
             # delay shows that the start took effect and a cancel has not.
             return value
         return data.get(key) == value and isinstance(data.get(key), bool) == isinstance(value, bool)
-    prefix = KITCHEN_TIMERS[key]
+    timer = KitchenTimer(data, key)
     if value == 0:
-        # An inactive timer that still reports complete has not been cleared.
-        return data.get(f"{prefix}_active") is False and data.get(f"{prefix}_complete") is not True
-    end = appliance_datetime(data.get(f"{prefix}_end_time"), zone)
+        return timer.cleared
+    end = appliance_datetime(timer.end, zone)
     # The appliance clock has been seen within about 15 seconds of real time.
     return (
-        data.get(f"{prefix}_active") is True
+        timer.active is True
         and end is not None
         # A timer that has just finished can still report active.
         and end > requested_at
@@ -540,10 +573,9 @@ def _validate_dishwasher_enum(data: dict, key: str, value) -> None:
 
 
 def _validate_kitchen_timer(data: dict, key: str, value) -> None:
-    prefix = KITCHEN_TIMERS[key]
     if not is_int(value) or not 0 <= value <= 719:
         raise ServiceValidationError("Enter a timer duration from 0 to 719 minutes.")
-    if type(data.get(f"{prefix}_active")) is not bool:
+    if KitchenTimer(data, key).active is None:
         raise ServiceValidationError("The timer state is unknown.")
 
 

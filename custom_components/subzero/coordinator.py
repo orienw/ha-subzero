@@ -68,6 +68,7 @@ from .const import (
     STATE_KEYS,
 )
 from .controls import (
+    KitchenTimer,
     appliance_datetime,
     appliance_type,
     clock_zone,
@@ -716,40 +717,22 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
             # may during a delayed start.
             await self._async_write({"wash_cycle_on": False}, force=True)
 
-    def _timer_end_changed(self, end_key: str, previous: str | None) -> bool:
-        """Compare timer ends by instant, even if a status read reports a different offset."""
-        current = self.data.get(end_key)
-        before = appliance_datetime(previous, self.clock_zone)
-        after = appliance_datetime(current, self.clock_zone)
-        if before is None or after is None:
-            return current != previous
-        return dt_util.as_utc(after) != dt_util.as_utc(before)
-
-    async def async_dismiss_timer(
-        self, key: str, *, running: bool = False, allow_idle: bool = False
-    ) -> None:
+    async def async_dismiss_timer(self, key: str, *, allow_idle: bool = False) -> None:
         """Clear a finished timer, or stop one that was running when asked.
 
         A timer that was finished when asked is not stopped if it restarts first.
         """
-        prefix = KITCHEN_TIMERS[key]
-        end_key = f"{prefix}_end_time"
-        ended = self.data.get(end_key)
+        requested = KitchenTimer(self.data, key)
         async with self._command():
-            # Setting the duration to zero still succeeds if an earlier command cleared it.
-            if allow_idle and control_matches(self.data, key, 0, dt_util.utcnow(), self.clock_zone):
-                return
-            active = self.data.get(f"{prefix}_active") is True
-            # A restart can report its new end before the completion flag clears.
-            finished = self.data.get(f"{prefix}_complete") is True and not (
-                active and self._timer_end_changed(end_key, ended)
-            )
-            if not finished and not (running and active):
-                raise ServiceValidationError(
-                    "The kitchen timer is not running."
-                    if running
-                    else "The kitchen timer has not finished."
-                )
+            current = KitchenTimer(self.data, key)
+            if requested.complete:
+                # An earlier command may already have set the duration to zero.
+                if allow_idle and current.cleared:
+                    return
+                if not current.still_finished(requested, self.clock_zone):
+                    raise ServiceValidationError("The kitchen timer has not finished.")
+            elif not allow_idle and not current.can_dismiss:
+                raise ServiceValidationError("The kitchen timer is not running.")
             # Like the app's Cancel and "Tap to Dismiss", writing 0 stops a running timer
             # or clears a finished one.
             await self._async_write({key: 0})
@@ -856,23 +839,25 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
             )
         # A timer restarted for the same length already matches, so only a new end or a
         # status read shows that it restarted. A finished one has to clear for the read.
-        restart = matched and key in KITCHEN_TIMERS and value > 0
-        end_key = f"{KITCHEN_TIMERS[key]}_end_time" if restart else None
-        previous_end = self.data[end_key] if end_key else None
+        restart = (
+            KitchenTimer(self.data, key)
+            if matched and key in KITCHEN_TIMERS and value > 0
+            else None
+        )
         confirmed = asyncio.Event()
         acknowledged = False
 
         @callback
         def confirm(*, read: bool = False) -> None:
-            if (
-                self.last_update_success
-                and control_matches(self.data, key, value, requested_at, self.clock_zone)
-                and (
-                    end_key is None
-                    or (read and self.data.get(f"{KITCHEN_TIMERS[key]}_complete") is not True)
-                    or self._timer_end_changed(end_key, previous_end)
+            matches = self.last_update_success and control_matches(
+                self.data, key, value, requested_at, self.clock_zone
+            )
+            if matches and restart is not None:
+                current = KitchenTimer(self.data, key)
+                matches = (read and not current.complete) or current.end_changed(
+                    restart, self.clock_zone
                 )
-            ):
+            if matches:
                 confirmed.set()
             else:
                 confirmed.clear()
@@ -899,11 +884,11 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
                         await asyncio.wait_for(confirmed.wait(), CONTROL_PUSH_TIMEOUT)
             except TimeoutError:
                 pass
-            if matched and not acknowledged and (end_key is None or not confirmed.is_set()):
+            if matched and not acknowledged and (restart is None or not confirmed.is_set()):
                 # A value that already matched cannot confirm a write that
                 # failed or went unanswered.
                 return None, command_error
-            if matched and end_key is None:
+            if matched and restart is None:
                 await self._async_confirm_command_generation()
             if not confirmed.is_set():
                 # A status read cancelled by the deadline would leave the
@@ -925,26 +910,18 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
         self, key: str, value: bool | int, *, resend: bool = False, pending: dict | None = None
     ) -> datetime:
         last_error: ApiError | None = None
-        timer = KITCHEN_TIMERS.get(key) if value == 0 else None
-        dismissing = self.data.get(f"{timer}_complete") is True
-        end_key = f"{timer}_end_time"
-        ended = self.data.get(end_key)
+        initial = KitchenTimer(self.data, key) if value == 0 and key in KITCHEN_TIMERS else None
         for attempt in range(3):
             await self._async_confirm_command_generation()
             if not self.last_update_success:
                 if attempt:
                     break
                 raise ServiceValidationError("The appliance is unavailable.")
-            if (
-                dismissing
-                and self.data.get(f"{timer}_active") is True
-                and (
-                    self.data.get(f"{timer}_complete") is not True
-                    or self._timer_end_changed(end_key, ended)
-                )
-            ):
-                # The finished timer is gone, and one started since is not to be stopped.
-                break
+            if initial is not None and initial.complete:
+                current = KitchenTimer(self.data, key)
+                if current.active is True and not current.still_finished(initial, self.clock_zone):
+                    # A retry would stop a new timer.
+                    break
             confirmed_at, last_error = await self._async_attempt_set_property(
                 key, value, last_error, resend=resend, pending=pending
             )

@@ -1511,6 +1511,19 @@ async def test_dismiss_button_stops_a_running_timer(hass, appliances, prefix, su
 
 
 @oven_only
+async def test_dismiss_button_rechecks_a_running_timer_before_stopping_it(hass, appliances):
+    await appliances.update("oven", {"kitchen_timer_active": True})
+    # The status read before the write finds that someone already stopped it.
+    appliances.client.push_connected = False
+    appliances.states["oven"]["kitchen_timer_active"] = False
+    with pytest.raises(ServiceValidationError, match="not running"):
+        await hass.services.async_call(
+            "button", "press", {"entity_id": "button.oven_dismiss_kitchen_timer_1"}, blocking=True
+        )
+    appliances.client.set_property.assert_not_awaited()
+
+
+@oven_only
 @pytest.mark.parametrize(
     "dismiss",
     [
