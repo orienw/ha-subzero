@@ -1526,14 +1526,18 @@ async def test_dismiss_button_rechecks_a_running_timer_before_stopping_it(hass, 
     appliances.client.set_property.assert_not_awaited()
 
 
-@oven_only
-@pytest.mark.parametrize(
+timer_dismissal = pytest.mark.parametrize(
     "dismiss",
     [
         ("button", "press", {"entity_id": "button.oven_dismiss_kitchen_timer_1"}),
         ("number", "set_value", {"entity_id": "number.oven_kitchen_timer_1_duration", "value": 0}),
     ],
+    ids=["button", "duration"],
 )
+
+
+@oven_only
+@timer_dismissal
 async def test_queued_timer_dismiss_spares_a_restarted_timer(hass, appliances, dismiss):
     await appliances.update("oven", {"kitchen_timer_active": False, "kitchen_timer_complete": True})
     coordinator = appliances.entry.runtime_data.coordinators["oven"]
@@ -1611,13 +1615,17 @@ async def test_queued_dismiss_spares_a_restart_reported_before_the_flag_clears(h
 
 
 @oven_only
-@pytest.mark.parametrize("retry", [False, True], ids=["before-write", "on-retry"])
-async def test_dismiss_recognizes_the_same_timer_end_in_utc(hass, appliances, retry):
+@pytest.mark.parametrize(
+    ("retry", "complete"),
+    [(False, True), (True, True), (True, False)],
+    ids=["before-write", "retry-finished", "retry-running"],
+)
+async def test_dismiss_recognizes_the_same_timer_end_in_utc(hass, appliances, retry, complete):
     await appliances.update(
         "oven",
         {
             "kitchen_timer_active": True,
-            "kitchen_timer_complete": True,
+            "kitchen_timer_complete": complete,
             "kitchen_timer_end_time": "2025-01-01T12:00:00-08:00",
         },
     )
@@ -1646,18 +1654,42 @@ async def test_dismiss_recognizes_the_same_timer_end_in_utc(hass, appliances, re
 
 
 @oven_only
-@pytest.mark.parametrize(
-    ("service", "data"),
-    [
-        ("button.press", {"entity_id": "button.oven_dismiss_kitchen_timer_1"}),
-        (
-            "number.set_value",
-            {"entity_id": "number.oven_kitchen_timer_1_duration", "value": 0},
-        ),
-    ],
-)
-@pytest.mark.parametrize("started", ["reported", "no_end", "old_update"])
-async def test_dismiss_retry_spares_a_timer_started_since(hass, appliances, service, data, started):
+@timer_dismissal
+@pytest.mark.parametrize("lost_ack", [False, True])
+async def test_stop_retry_spares_a_new_running_timer(hass, appliances, dismiss, lost_ack):
+    now = dt_util.utcnow()
+    await appliances.update(
+        "oven",
+        {
+            "kitchen_timer_active": True,
+            "kitchen_timer_end_time": (now + timedelta(minutes=3)).isoformat(),
+        },
+    )
+    client = appliances.client
+    original = client.set_property.side_effect
+
+    async def write(device_id, key, value):
+        if client.set_property.await_count == 1:
+            # The stop succeeded, but the next report is already for a new timer.
+            appliances.states[device_id]["kitchen_timer_end_time"] = (
+                now + timedelta(minutes=20)
+            ).isoformat()
+            if lost_ack:
+                raise ApiError("No reply")
+            return
+        await original(device_id, key, value)
+
+    client.set_property.side_effect = write
+    with pytest.raises(HomeAssistantError, match="did not confirm"):
+        await hass.services.async_call(*dismiss, blocking=True)
+    client.set_property.assert_awaited_once_with("oven", "kitchen_timer_duration", 0)
+    assert hass.states.get("number.oven_kitchen_timer_1_duration").state == "20"
+
+
+@oven_only
+@timer_dismissal
+@pytest.mark.parametrize("started", ["reported", "no_end", "old_update", "same_end"])
+async def test_dismiss_retry_spares_a_timer_started_since(hass, appliances, dismiss, started):
     ended = dt_util.utcnow() - timedelta(seconds=30)
     await appliances.update(
         "oven",
@@ -1671,6 +1703,9 @@ async def test_dismiss_retry_spares_a_timer_started_since(hass, appliances, serv
     async def write(device_id, key, value):
         # The timer clears, and someone starts another at the oven before the status read.
         end = None if started == "no_end" else (ended + timedelta(minutes=15)).isoformat()
+        if started == "same_end":
+            # The completion flag clears before the new end arrives.
+            end = ended.isoformat()
         appliances.states[device_id].update(
             kitchen_timer_complete=False, kitchen_timer_end_time=end
         )
@@ -1685,23 +1720,17 @@ async def test_dismiss_retry_spares_a_timer_started_since(hass, appliances, serv
     appliances.client.state.side_effect = read
     appliances.client.set_property.side_effect = write
     with pytest.raises(HomeAssistantError, match="did not confirm"):
-        await hass.services.async_call(*service.split("."), data, blocking=True)
+        await hass.services.async_call(*dismiss, blocking=True)
     appliances.client.set_property.assert_awaited_once_with("oven", "kitchen_timer_duration", 0)
 
 
 @oven_only
-@pytest.mark.parametrize(
-    ("domain", "service", "data"),
-    [
-        ("button", "press", {"entity_id": "button.oven_dismiss_kitchen_timer_1"}),
-        ("number", "set_value", {"entity_id": "number.oven_kitchen_timer_1_duration", "value": 0}),
-    ],
-)
-async def test_failed_timer_dismiss_is_not_success(hass, appliances, domain, service, data):
+@timer_dismissal
+async def test_failed_timer_dismiss_is_not_success(hass, appliances, dismiss):
     await appliances.update("oven", {"kitchen_timer_active": False, "kitchen_timer_complete": True})
     appliances.client.set_property.side_effect = ApiError("Sub-Zero returned HTTP 503.")
     with pytest.raises(HomeAssistantError, match="HTTP 503"):
-        await hass.services.async_call(domain, service, data, blocking=True)
+        await hass.services.async_call(*dismiss, blocking=True)
     assert hass.states.get("binary_sensor.oven_kitchen_timer_1_complete").state == "on"
     assert appliances.client.set_property.await_count == 3
 

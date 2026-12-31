@@ -729,7 +729,7 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
                 # An earlier command may already have set the duration to zero.
                 if allow_idle and current.cleared:
                     return
-                if not current.still_finished(requested, self.clock_zone):
+                if not current.complete or current.restarted_since(requested, self.clock_zone):
                     raise ServiceValidationError("The kitchen timer has not finished.")
             elif not allow_idle and not current.can_dismiss:
                 raise ServiceValidationError("The kitchen timer is not running.")
@@ -917,11 +917,11 @@ class SubZeroCoordinator(DataUpdateCoordinator[dict]):
                 if attempt:
                     break
                 raise ServiceValidationError("The appliance is unavailable.")
-            if initial is not None and initial.complete:
-                current = KitchenTimer(self.data, key)
-                if current.active is True and not current.still_finished(initial, self.clock_zone):
-                    # A retry would stop a new timer.
-                    break
+            if initial is not None and KitchenTimer(self.data, key).restarted_since(
+                initial, self.clock_zone
+            ):
+                # A retry would stop the new timer.
+                break
             confirmed_at, last_error = await self._async_attempt_set_property(
                 key, value, last_error, resend=resend, pending=pending
             )

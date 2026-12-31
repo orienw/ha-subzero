@@ -338,11 +338,13 @@ class KitchenTimer:
         after = appliance_datetime(self.end, zone)
         if before is None or after is None:
             return self.end != previous.end
-        return dt_util.as_utc(after) != dt_util.as_utc(before)
+        return after.astimezone(UTC) != before.astimezone(UTC)
 
-    def still_finished(self, previous: KitchenTimer, zone: tzinfo | None) -> bool:
-        # A restart can report its new end before the completion flag clears.
-        return self.complete and not (self.active is True and self.end_changed(previous, zone))
+    def restarted_since(self, previous: KitchenTimer, zone: tzinfo | None) -> bool:
+        # A new end and the clearing of a completion flag can arrive in either order.
+        return self.active is True and (
+            (previous.complete and not self.complete) or self.end_changed(previous, zone)
+        )
 
     def countdown(self, zone: tzinfo | None) -> tuple[int | None, datetime | None]:
         """Return whole minutes left and when the displayed value next changes."""

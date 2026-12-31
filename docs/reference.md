@@ -133,7 +133,9 @@ To avoid showing stale or placeholder readings:
 
 Cooking timers and up to two kitchen timers expose active, under-one-minute, complete, and end-time entities (cooking timers also report a start time). Kitchen timer number controls display whole minutes remaining while running and count down each minute. End-time sensors can drive countdown cards.
 
-**Dismiss kitchen timer** stops a running timer or clears a finished one. The button stays unavailable if the oven hasn't reported whether the timer is active, even if it reports the timer as complete. Dismissing a finished timer by button or by setting its duration to zero will not cancel a newly restarted timer if it restarts before the command runs or is retried.
+**Dismiss kitchen timer** stops a running timer or clears a finished one. The button stays unavailable if the oven hasn't reported whether the timer is active, even if it reports the timer as complete.
+
+If a finished timer restarts while a dismissal is queued, Home Assistant leaves the new timer running. If the oven reports a replacement timer after a stop or dismissal was sent, Home Assistant skips the retry and reports that it couldn't confirm the command. Both protections apply to the button and to setting the duration to zero.
 
 **Gourmet program** translates reported recipe codes into names. It shows `None` when the code is `0` or **Gourmet mode** is off, and `unknown` for unrecognized codes. Select and start Gourmet programs at the oven.
 
