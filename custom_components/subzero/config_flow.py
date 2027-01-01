@@ -1,6 +1,7 @@
 """Sign in once and manage the account's appliance selection in Home Assistant."""
 
 import asyncio
+import logging
 from functools import wraps
 
 import aiohttp
@@ -34,6 +35,22 @@ from .auth import (
     SubZeroLogin,
 )
 from .const import CONF_FIREBASE_ALERTS, DOMAIN, STATUS_POLL_INTERVALS
+
+_LOGGER = logging.getLogger(__name__)
+
+
+def _log_failure(stage: str, error: Exception) -> None:
+    """Log a failed request without aiohttp's messages, which can include sign-in parameters."""
+    cause = error.__context__
+    _LOGGER.debug(
+        "Sub-Zero request failed: stage=%s exception=%s cause=%s status=%s reason=%s",
+        stage,
+        type(error).__name__,
+        # The API client raises its own error in place of a connection failure.
+        type(cause).__name__ if isinstance(cause, (aiohttp.ClientError, TimeoutError)) else None,
+        getattr(error, "status", None),
+        error if isinstance(error, (LoginError, ApiError)) else None,
+    )
 
 
 def device_schema(
@@ -168,7 +185,8 @@ class SubZeroConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             return await self._async_return_to_user("invalid_auth")
         except RateLimited:
             return await self._async_return_to_user("rate_limited")
-        except ApiError, aiohttp.ClientError, TimeoutError:
+        except (ApiError, aiohttp.ClientError, TimeoutError) as error:
+            _log_failure("appliance_list", error)
             return await self._async_return_to_user("cannot_connect")
         if not appliances:
             return self.async_abort(reason="no_appliances")
@@ -216,7 +234,8 @@ class SubZeroConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                             await login.get_captcha_challenge()
                     except LoginRateLimited:
                         errors["base"] = "captcha_rate_limited"
-                    except LoginError, aiohttp.ClientError, TimeoutError:
+                    except (LoginError, aiohttp.ClientError, TimeoutError) as error:
+                        _log_failure("captcha_image", error)
                         errors["base"] = "captcha_unavailable"
                     else:
                         self._login_session = session
@@ -229,7 +248,8 @@ class SubZeroConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 errors["base"] = "invalid_auth"
             except LoginRateLimited, RateLimited:
                 errors["base"] = "rate_limited"
-            except LoginError, ApiError, aiohttp.ClientError, TimeoutError:
+            except (LoginError, ApiError, aiohttp.ClientError, TimeoutError) as error:
+                _log_failure("sign_in", error)
                 errors["base"] = "cannot_connect"
             else:
                 return await self._async_finish_login(tokens)
@@ -295,7 +315,8 @@ class SubZeroConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 return await self._async_return_to_user("invalid_auth")
             except PhoneUnreachable:
                 errors["base"] = "phone_unreachable"
-            except LoginError, ApiError, aiohttp.ClientError, TimeoutError:
+            except (LoginError, ApiError, aiohttp.ClientError, TimeoutError) as error:
+                _log_failure("verification_request", error)
                 errors["base"] = "cannot_connect"
             else:
                 login.captcha_solved = not login.captcha_required
@@ -315,7 +336,8 @@ class SubZeroConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 await login.get_captcha_challenge()
             except LoginRateLimited:
                 errors["base"] = "captcha_rate_limited"
-            except LoginError, aiohttp.ClientError, TimeoutError:
+            except (LoginError, aiohttp.ClientError, TimeoutError) as error:
+                _log_failure("captcha_image", error)
                 errors["base"] = "captcha_unavailable"
         show_captcha = show_captcha and bool(login.captcha_image)
 
@@ -367,7 +389,8 @@ class SubZeroConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 return await self._async_return_to_user("invalid_auth")
             except LoginChallenge:
                 return await self._async_return_to_user("verification_required")
-            except LoginError, ApiError, aiohttp.ClientError, TimeoutError:
+            except (LoginError, ApiError, aiohttp.ClientError, TimeoutError) as error:
+                _log_failure("verification_code", error)
                 errors["base"] = "cannot_connect"
             else:
                 return await self._async_finish_login(tokens)
@@ -423,7 +446,8 @@ class SubZeroConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             self._cleanup_login()
             self._user_error = "verification_required"
             return self.async_show_progress_done(next_step_id="user")
-        except LoginError, ApiError, aiohttp.ClientError, TimeoutError:
+        except (LoginError, ApiError, aiohttp.ClientError, TimeoutError) as error:
+            _log_failure("verification_call", error)
             self._mfa_error = "cannot_connect"
             return self.async_show_progress_done(next_step_id="mfa_challenge")
         self._mfa_finish = None
@@ -514,7 +538,8 @@ class SubZeroOptionsFlow(config_entries.OptionsFlow):
                 return self.async_abort(reason="reauth_required")
             except RateLimited:
                 errors["base"] = "rate_limited"
-            except ApiError:
+            except ApiError as error:
+                _log_failure("configure_appliance_list", error)
                 errors["base"] = "cannot_connect"
             if errors:
                 configured = configured_devices(self.hass, entry.entry_id)

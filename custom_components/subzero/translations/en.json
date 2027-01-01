@@ -51,7 +51,7 @@
     "abort": {
       "already_configured": "This account is already configured. Open Configure on its existing Sub-Zero entry to add appliances.",
       "all_configured": "These appliances are already managed by another Sub-Zero entry.",
-      "no_appliances": "No supported appliances were found on this account.",
+      "no_appliances": "No supported appliances were found on this account. If an appliance shows **Finish setup** in the Sub-Zero Group Owner's App, complete setup there and try again.",
       "wrong_account": "Sign in with the original Sub-Zero account.",
       "reauth_successful": "Sub-Zero sign-in renewed.",
       "reconfigure_successful": "Sub-Zero sign-in renewed."

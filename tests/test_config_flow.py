@@ -1,8 +1,10 @@
 """Account setup, appliance selection and reauthentication through HA."""
 
 import asyncio
+import logging
 from contextlib import suppress
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import aiohttp
@@ -11,8 +13,15 @@ import pytest
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.data_entry_flow import FlowResultType, InvalidData, UnknownFlow
 
-from custom_components.subzero.api import ApiError, Appliance, RateLimited, token_state
+from custom_components.subzero.api import (
+    API_BASE,
+    ApiError,
+    Appliance,
+    RateLimited,
+    token_state,
+)
 from custom_components.subzero.auth import (
+    TOKEN_URL,
     InvalidAuth,
     InvalidCaptcha,
     InvalidVerificationCode,
@@ -121,6 +130,75 @@ async def test_login_failure_keeps_the_form(hass, error, message):
         )
     assert result["type"] is FlowResultType.FORM
     assert result["errors"] == {"base": message}
+
+
+@pytest.mark.parametrize(
+    ("stage", "request_name", "steps"),
+    [
+        ("sign_in", "login", []),
+        ("verification_request", "request_mfa_verification", [{"method": "onewaysms"}]),
+        ("verification_code", "verify_mfa_code", [{"method": "onewaysms"}, {"code": "123456"}]),
+        ("verification_call", "poll_mfa_call", [{"method": "dialphone"}, None]),
+    ],
+)
+async def test_sign_in_failure_logs_omit_request_details(
+    hass, phone_sign_in, caplog, stage, request_name, steps
+):
+    caplog.set_level(logging.DEBUG, logger="custom_components.subzero")
+    request = SimpleNamespace(real_url="https://example.test/confirmed?csrf_token=private-value")
+    error = aiohttp.ClientResponseError(request, (), status=502)
+    assert "private-value" in str(error)
+    with patch(
+        f"custom_components.subzero.config_flow.SubZeroLogin.{request_name}", side_effect=error
+    ):
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": "user"}, data=CREDENTIALS
+        )
+        for step in steps:
+            result = await hass.config_entries.flow.async_configure(result["flow_id"], step)
+            await hass.async_block_till_done()
+    assert result["errors"] == {"base": "cannot_connect"}
+    assert (
+        f"stage={stage} exception=ClientResponseError cause=None status=502 reason=None"
+        in caplog.text
+    )
+    assert "private-value" not in caplog.text
+
+
+@pytest.mark.parametrize("options", [False, True])
+@pytest.mark.parametrize(
+    ("response", "logged"),
+    [
+        ({"status": 503}, "cause=None status=503 reason=Sub-Zero returned HTTP 503."),
+        (
+            {"exc": aiohttp.ClientConnectionError("private-value")},
+            "cause=ClientConnectionError status=None reason=Could not connect to Sub-Zero.",
+        ),
+    ],
+)
+async def test_appliance_list_failures_are_logged(
+    hass, tokens, aioclient_mock, caplog, options, response, logged
+):
+    caplog.set_level(logging.DEBUG, logger="custom_components.subzero")
+    aioclient_mock.get(API_BASE + "/consumerapp/user/devices", **response)
+    if options:
+        entry = MockConfigEntry(
+            domain=DOMAIN, version=2, data={"tokens": token_state(tokens), "devices": DEVICES}
+        )
+        entry.add_to_hass(hass)
+        result = await hass.config_entries.options.async_init(entry.entry_id)
+    else:
+        with patch("custom_components.subzero.config_flow.SubZeroLogin.login", return_value=tokens):
+            result = await hass.config_entries.flow.async_init(
+                DOMAIN, context={"source": "user"}, data=CREDENTIALS
+            )
+    assert result["errors"] == {"base": "cannot_connect"}
+    stage = "configure_appliance_list" if options else "appliance_list"
+    [record] = [r for r in caplog.records if r.name == "custom_components.subzero.config_flow"]
+    assert record.levelno == logging.DEBUG
+    assert record.exc_info is None
+    assert f"stage={stage} exception=ApiError {logged}" in record.getMessage()
+    assert "private-value" not in caplog.text
 
 
 async def test_mfa_sms_login_and_wrong_code(hass, tokens):
@@ -609,6 +687,27 @@ async def test_no_appliances(hass, tokens, appliances):
     assert result["reason"] == "no_appliances"
 
 
+@pytest.mark.parametrize("renewal", [False, True])
+async def test_setup_reads_only_the_appliance_list_without_content_as_empty(
+    hass, tokens, aioclient_mock, renewal
+):
+    aioclient_mock.get(API_BASE + "/consumerapp/user/devices", status=204)
+    aioclient_mock.post(TOKEN_URL, status=204)
+    if renewal:
+        tokens = make_tokens(expires_in=-1)
+    with patch("custom_components.subzero.config_flow.SubZeroLogin.login", return_value=tokens):
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": "user"}, data=CREDENTIALS
+        )
+    assert aioclient_mock.call_count == 1
+    if renewal:
+        assert result["type"] is FlowResultType.FORM
+        assert result["errors"] == {"base": "cannot_connect"}
+    else:
+        assert result["type"] is FlowResultType.ABORT
+        assert result["reason"] == "no_appliances"
+
+
 async def test_hoods_are_omitted_from_setup_and_configure(hass, tokens):
     appliances = [*APPLIANCES, Appliance("hood", "Kitchen", None, is_hood=True)]
     with (
@@ -993,6 +1092,31 @@ async def test_options_list_keeps_selected_but_missing_appliances(hass, tokens):
         )
         await hass.async_block_till_done()
     assert entry.options["devices"] == {"test-fridge": DEVICES["test-fridge"]}
+
+
+async def test_options_keep_saved_appliances_when_the_list_has_no_content(
+    hass, tokens, aioclient_mock
+):
+    aioclient_mock.get(API_BASE + "/consumerapp/user/devices", status=204)
+    entry = MockConfigEntry(
+        domain=DOMAIN, version=2, data={"tokens": token_state(tokens), "devices": DEVICES}
+    )
+    entry.add_to_hass(hass)
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert not result["errors"]
+    schema = result["data_schema"]
+    assert schema({})["device_ids"] == list(DEVICES)
+    selector = next(iter(schema.schema.values()))
+    assert [option["label"] for option in selector.config["options"]] == [
+        "Kitchen (not listed on account)",
+        "Wall oven (not listed on account)",
+    ]
+    with patch("custom_components.subzero.async_setup_entry", return_value=True):
+        await hass.config_entries.options.async_configure(
+            result["flow_id"], {"device_ids": list(DEVICES)}
+        )
+        await hass.async_block_till_done()
+    assert entry.options["devices"] == DEVICES
 
 
 @pytest.mark.parametrize(
