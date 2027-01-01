@@ -306,6 +306,8 @@ async def api_server(aiohttp_server, monkeypatch, socket_enabled):
         status = behavior["status"]
         if status == 429:
             return web.json_response({}, status=429, headers={"Retry-After": "300"})
+        if status in (204, 503):
+            return web.Response(status=status)
         if status in (401, 403) and (
             behavior["refreshes"] == 0 or behavior.get("reject_refreshed")
         ):
@@ -474,6 +476,19 @@ async def test_invalid_appliance_list_reports_connection_failure(api_server, cli
     api_server["response"] = {"devices": [device]}
     with pytest.raises(api.ApiError, match="invalid appliance list"):
         await client.appliances()
+
+
+async def test_appliance_list_without_content_is_empty(api_server, client):
+    # Sub-Zero answers 204 while the account's only appliance still needs Finish setup.
+    api_server["status"] = 204
+    assert await client.appliances() == []
+
+
+async def test_appliance_list_server_error_still_fails(api_server, client):
+    api_server["status"] = 503
+    with pytest.raises(api.ApiError) as error:
+        await client.appliances()
+    assert error.value.status == 503
 
 
 @pytest.mark.parametrize("field", ["applianceId", "applianceType", "appliance_type"])

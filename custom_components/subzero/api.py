@@ -983,7 +983,14 @@ class SubZeroClient:
         )
 
     async def appliances(self) -> list[Appliance]:
-        data = await self._request("GET", "/consumerapp/user/devices")
+        try:
+            data = await self._request("GET", "/consumerapp/user/devices")
+        except ApiError as error:
+            # Sub-Zero answers 204 No Content when no appliance on the account is ready,
+            # such as one that still shows Finish setup in the app.
+            if error.status != 204:
+                raise
+            return []
         if not isinstance(data.get("devices"), list):
             raise ApiError("Sub-Zero did not return the appliance list.")
         account_id = data.get("mySubZeroUniqueUserId")

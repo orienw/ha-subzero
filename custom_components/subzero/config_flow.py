@@ -1,6 +1,7 @@
 """Sign in once and manage the account's appliance selection in Home Assistant."""
 
 import asyncio
+import logging
 from functools import wraps
 
 import aiohttp
@@ -34,6 +35,8 @@ from .auth import (
     SubZeroLogin,
 )
 from .const import CONF_FIREBASE_ALERTS, DOMAIN, STATUS_POLL_INTERVALS
+
+_LOGGER = logging.getLogger(__name__)
 
 
 def device_schema(
@@ -169,6 +172,9 @@ class SubZeroConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         except RateLimited:
             return await self._async_return_to_user("rate_limited")
         except ApiError, aiohttp.ClientError, TimeoutError:
+            _LOGGER.debug(
+                "Could not read the appliance list after signing in to Sub-Zero", exc_info=True
+            )
             return await self._async_return_to_user("cannot_connect")
         if not appliances:
             return self.async_abort(reason="no_appliances")
@@ -217,6 +223,9 @@ class SubZeroConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     except LoginRateLimited:
                         errors["base"] = "captcha_rate_limited"
                     except LoginError, aiohttp.ClientError, TimeoutError:
+                        _LOGGER.debug(
+                            "Could not load the Sub-Zero CAPTCHA challenge", exc_info=True
+                        )
                         errors["base"] = "captcha_unavailable"
                     else:
                         self._login_session = session
@@ -230,6 +239,7 @@ class SubZeroConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             except LoginRateLimited, RateLimited:
                 errors["base"] = "rate_limited"
             except LoginError, ApiError, aiohttp.ClientError, TimeoutError:
+                _LOGGER.debug("Could not sign in to Sub-Zero", exc_info=True)
                 errors["base"] = "cannot_connect"
             else:
                 return await self._async_finish_login(tokens)
@@ -296,6 +306,7 @@ class SubZeroConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             except PhoneUnreachable:
                 errors["base"] = "phone_unreachable"
             except LoginError, ApiError, aiohttp.ClientError, TimeoutError:
+                _LOGGER.debug("Could not start Sub-Zero's verification", exc_info=True)
                 errors["base"] = "cannot_connect"
             else:
                 login.captcha_solved = not login.captcha_required
@@ -316,6 +327,7 @@ class SubZeroConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             except LoginRateLimited:
                 errors["base"] = "captcha_rate_limited"
             except LoginError, aiohttp.ClientError, TimeoutError:
+                _LOGGER.debug("Could not load the Sub-Zero CAPTCHA challenge", exc_info=True)
                 errors["base"] = "captcha_unavailable"
         show_captcha = show_captcha and bool(login.captcha_image)
 
@@ -368,6 +380,7 @@ class SubZeroConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             except LoginChallenge:
                 return await self._async_return_to_user("verification_required")
             except LoginError, ApiError, aiohttp.ClientError, TimeoutError:
+                _LOGGER.debug("Could not verify the Sub-Zero code", exc_info=True)
                 errors["base"] = "cannot_connect"
             else:
                 return await self._async_finish_login(tokens)
@@ -424,6 +437,7 @@ class SubZeroConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             self._user_error = "verification_required"
             return self.async_show_progress_done(next_step_id="user")
         except LoginError, ApiError, aiohttp.ClientError, TimeoutError:
+            _LOGGER.debug("Could not complete Sub-Zero's verification call", exc_info=True)
             self._mfa_error = "cannot_connect"
             return self.async_show_progress_done(next_step_id="mfa_challenge")
         self._mfa_finish = None
@@ -515,6 +529,7 @@ class SubZeroOptionsFlow(config_entries.OptionsFlow):
             except RateLimited:
                 errors["base"] = "rate_limited"
             except ApiError:
+                _LOGGER.debug("Could not refresh the Sub-Zero appliance list", exc_info=True)
                 errors["base"] = "cannot_connect"
             if errors:
                 configured = configured_devices(self.hass, entry.entry_id)

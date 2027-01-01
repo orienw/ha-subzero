@@ -1,6 +1,7 @@
 """Account setup, appliance selection and reauthentication through HA."""
 
 import asyncio
+import logging
 from contextlib import suppress
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, patch
@@ -607,6 +608,40 @@ async def test_no_appliances(hass, tokens, appliances):
         )
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "no_appliances"
+
+
+async def test_appliance_list_without_content_reports_no_appliances(hass, tokens):
+    # The account's only appliance still needs Finish setup in the Sub-Zero app.
+    with (
+        patch("custom_components.subzero.config_flow.SubZeroLogin.login", return_value=tokens),
+        patch(
+            "custom_components.subzero.api.SubZeroClient._request",
+            side_effect=ApiError("Sub-Zero returned HTTP 204.", status=204),
+        ),
+    ):
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": "user"}, data=CREDENTIALS
+        )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "no_appliances"
+
+
+async def test_connection_failure_is_logged_for_debugging(hass, tokens, caplog):
+    caplog.set_level(logging.DEBUG, logger="custom_components.subzero.config_flow")
+    with (
+        patch("custom_components.subzero.config_flow.SubZeroLogin.login", return_value=tokens),
+        patch(
+            "custom_components.subzero.api.SubZeroClient.appliances",
+            side_effect=ApiError("Sub-Zero returned HTTP 503.", status=503),
+        ),
+    ):
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": "user"}, data=CREDENTIALS
+        )
+    assert result["errors"] == {"base": "cannot_connect"}
+    [record] = [r for r in caplog.records if r.name == "custom_components.subzero.config_flow"]
+    assert record.levelno == logging.DEBUG
+    assert record.exc_info[1].status == 503
 
 
 async def test_hoods_are_omitted_from_setup_and_configure(hass, tokens):
