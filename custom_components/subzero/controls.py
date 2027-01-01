@@ -38,6 +38,7 @@ from .const import (
     SETPOINT_KEYS,
     START_TEMPERATURES,
     WASH_CYCLES,
+    WASH_STATUSES,
     WINE_SETPOINT_KEYS,
     WRITABLE_BOOLEAN_KEYS,
     WRITABLE_INTEGER_KEYS,
@@ -390,6 +391,16 @@ def control_matches(
             # A delayed start can report the cycle off while it waits, so the active
             # delay shows that the start took effect and a cancel has not.
             return value
+        if key == "wash_cycle_on" and value is False:
+            # The cycle can already report off while drying. A missing or unknown
+            # status cannot confirm that it stopped.
+            status = data.get("wash_status")
+            return (
+                data.get(key) is False
+                and is_int(status)
+                and status in WASH_STATUSES
+                and status not in DISHWASHER_CANCELLABLE_STATUSES
+            )
         return data.get(key) == value and isinstance(data.get(key), bool) == isinstance(value, bool)
     timer = KitchenTimer(data, key)
     if value == 0:
