@@ -290,6 +290,8 @@ async def api_server(aiohttp_server, monkeypatch, socket_enabled):
         behavior["refreshes"] += 1
         data = await request.post()
         assert data["grant_type"] == "refresh_token"
+        if "token_status" in behavior:
+            return web.Response(status=behavior["token_status"])
         renewed = make_tokens(behavior["user_id"], refresh_token="rotated-refresh", expires_in=7200)
         if behavior.get("omit_id_token"):
             renewed.pop("id_token")
@@ -489,6 +491,18 @@ async def test_appliance_list_server_error_still_fails(api_server, client):
     with pytest.raises(api.ApiError) as error:
         await client.appliances()
     assert error.value.status == 503
+
+
+@pytest.mark.parametrize("expired", [True, False])
+async def test_token_renewal_without_content_is_an_error(api_server, client, expired):
+    api_server.update(status=401, token_status=204)
+    if expired:
+        client.tokens["expires_at"] = 0
+    with pytest.raises(api.ApiError) as error:
+        await client.appliances()
+    assert error.value.status == 204
+    assert api_server["refreshes"] == 1
+    assert len(api_server["requests"]) == (0 if expired else 1)
 
 
 @pytest.mark.parametrize("field", ["applianceId", "applianceType", "appliance_type"])

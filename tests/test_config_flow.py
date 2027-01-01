@@ -12,8 +12,15 @@ import pytest
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.data_entry_flow import FlowResultType, InvalidData, UnknownFlow
 
-from custom_components.subzero.api import ApiError, Appliance, RateLimited, token_state
+from custom_components.subzero.api import (
+    API_BASE,
+    ApiError,
+    Appliance,
+    RateLimited,
+    token_state,
+)
 from custom_components.subzero.auth import (
+    TOKEN_URL,
     InvalidAuth,
     InvalidCaptcha,
     InvalidVerificationCode,
@@ -610,20 +617,25 @@ async def test_no_appliances(hass, tokens, appliances):
     assert result["reason"] == "no_appliances"
 
 
-async def test_appliance_list_without_content_reports_no_appliances(hass, tokens):
-    # The account's only appliance still needs Finish setup in the Sub-Zero app.
-    with (
-        patch("custom_components.subzero.config_flow.SubZeroLogin.login", return_value=tokens),
-        patch(
-            "custom_components.subzero.api.SubZeroClient._request",
-            side_effect=ApiError("Sub-Zero returned HTTP 204.", status=204),
-        ),
-    ):
+@pytest.mark.parametrize("renewal", [False, True])
+async def test_setup_reads_only_the_appliance_list_without_content_as_empty(
+    hass, tokens, aioclient_mock, renewal
+):
+    aioclient_mock.get(API_BASE + "/consumerapp/user/devices", status=204)
+    aioclient_mock.post(TOKEN_URL, status=204)
+    if renewal:
+        tokens = make_tokens(expires_in=-1)
+    with patch("custom_components.subzero.config_flow.SubZeroLogin.login", return_value=tokens):
         result = await hass.config_entries.flow.async_init(
             DOMAIN, context={"source": "user"}, data=CREDENTIALS
         )
-    assert result["type"] is FlowResultType.ABORT
-    assert result["reason"] == "no_appliances"
+    assert aioclient_mock.call_count == 1
+    if renewal:
+        assert result["type"] is FlowResultType.FORM
+        assert result["errors"] == {"base": "cannot_connect"}
+    else:
+        assert result["type"] is FlowResultType.ABORT
+        assert result["reason"] == "no_appliances"
 
 
 async def test_connection_failure_is_logged_for_debugging(hass, tokens, caplog):
@@ -1028,6 +1040,31 @@ async def test_options_list_keeps_selected_but_missing_appliances(hass, tokens):
         )
         await hass.async_block_till_done()
     assert entry.options["devices"] == {"test-fridge": DEVICES["test-fridge"]}
+
+
+async def test_options_keep_saved_appliances_when_the_list_has_no_content(
+    hass, tokens, aioclient_mock
+):
+    aioclient_mock.get(API_BASE + "/consumerapp/user/devices", status=204)
+    entry = MockConfigEntry(
+        domain=DOMAIN, version=2, data={"tokens": token_state(tokens), "devices": DEVICES}
+    )
+    entry.add_to_hass(hass)
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert not result["errors"]
+    schema = result["data_schema"]
+    assert schema({})["device_ids"] == list(DEVICES)
+    selector = next(iter(schema.schema.values()))
+    assert [option["label"] for option in selector.config["options"]] == [
+        "Kitchen (not listed on account)",
+        "Wall oven (not listed on account)",
+    ]
+    with patch("custom_components.subzero.async_setup_entry", return_value=True):
+        await hass.config_entries.options.async_configure(
+            result["flow_id"], {"device_ids": list(DEVICES)}
+        )
+        await hass.async_block_till_done()
+    assert entry.options["devices"] == DEVICES
 
 
 @pytest.mark.parametrize(

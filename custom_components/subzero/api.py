@@ -884,6 +884,7 @@ class SubZeroClient:
         appliance_command=False,
         list_response=False,
         any_response=False,
+        no_content: dict | None = None,
         headers: dict[str, str] | None = None,
         **kwargs,
     ) -> dict | list:
@@ -908,6 +909,8 @@ class SubZeroClient:
                 ):
                     if (decoded := await _decode_command_response(response)) is not None:
                         return decoded
+                if response.status == 204 and no_content is not None:
+                    return no_content
                 if response.status != 200:
                     raise ApiError(
                         f"Sub-Zero returned HTTP {response.status}.", status=response.status
@@ -983,14 +986,8 @@ class SubZeroClient:
         )
 
     async def appliances(self) -> list[Appliance]:
-        try:
-            data = await self._request("GET", "/consumerapp/user/devices")
-        except ApiError as error:
-            # Sub-Zero answers 204 No Content when no appliance on the account is ready,
-            # such as one that still shows Finish setup in the app.
-            if error.status != 204:
-                raise
-            return []
+        # Like the Owner's App 4.7.1, read a 204 from this endpoint as an account without devices.
+        data = await self._request("GET", "/consumerapp/user/devices", no_content={"devices": []})
         if not isinstance(data.get("devices"), list):
             raise ApiError("Sub-Zero did not return the appliance list.")
         account_id = data.get("mySubZeroUniqueUserId")

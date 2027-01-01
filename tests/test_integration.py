@@ -1255,6 +1255,18 @@ async def test_missing_metadata_preserves_saved_units(hass, loaded, options):
     assert hass.states.get("sensor.kitchen_refrigerator_setpoint").state == "38"
 
 
+async def test_empty_appliance_list_keeps_saved_appliances(hass, loaded):
+    entry, client, _, _, _ = loaded
+    saved = dict(entry.data)
+    client.appliances.return_value = []
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert client.appliances.await_count == 2
+    assert entry.state is ConfigEntryState.LOADED
+    assert entry.data == saved
+    assert entry.runtime_data.coordinators["test-fridge"].device["temperature_unit"] == "F"
+
+
 async def test_units_are_saved_even_if_status_fails(hass, loaded):
     entry, client, _, _, _ = loaded
     client.appliances.return_value = [Appliance("test-fridge", "Kitchen", "C")]
