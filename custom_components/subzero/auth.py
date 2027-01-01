@@ -24,6 +24,10 @@ SCOPES = "openid offline_access " + CLIENT_ID
 class LoginError(Exception):
     """The sign-in service could not complete the request."""
 
+    def __init__(self, *args, status: int | None = None):
+        super().__init__(*args)
+        self.status = status
+
 
 class InvalidAuth(LoginError):
     """The sign-in service rejected the credentials or verification code."""
@@ -165,7 +169,10 @@ class SubZeroLogin:
         ) as response:
             _raise_if_rate_limited(response.status)
             if response.status != 200:
-                raise LoginError(f"Sub-Zero's sign-in form returned HTTP {response.status}.")
+                raise LoginError(
+                    f"Sub-Zero's sign-in form returned HTTP {response.status}.",
+                    status=response.status,
+                )
             try:
                 result = await response.json(content_type=None)
             except ValueError:
@@ -416,7 +423,10 @@ class SubZeroLogin:
                     url = urljoin(url, location)
                     continue
                 if response.status != 200:
-                    raise LoginError(f"Sub-Zero's sign-in page returned HTTP {response.status}.")
+                    raise LoginError(
+                        f"Sub-Zero's sign-in page returned HTTP {response.status}.",
+                        status=response.status,
+                    )
                 self.last_page = await response.text()
                 self.last_url = str(response.url)
                 self.settings = page_variable(self.last_page, "SETTINGS")
@@ -443,7 +453,10 @@ class SubZeroLogin:
             if response.status in (400, 401, 403):
                 raise InvalidAuth("Sub-Zero did not accept the authorization code.")
             if response.status != 200:
-                raise LoginError(f"Sub-Zero's token service returned HTTP {response.status}.")
+                raise LoginError(
+                    f"Sub-Zero's token service returned HTTP {response.status}.",
+                    status=response.status,
+                )
             tokens = await response.json(content_type=None)
         if not isinstance(tokens, dict) or not all(
             tokens.get(key) for key in ("access_token", "refresh_token")

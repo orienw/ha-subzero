@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import logging
 from base64 import urlsafe_b64encode
 from urllib.parse import urlencode
 
@@ -296,8 +297,9 @@ async def test_rate_limited_call_poll_shows_the_wait_message(hass, start_login_f
 )
 @pytest.mark.parametrize("path", ["wrong_captcha", "back", "call_timeout", "call_error"])
 async def test_captcha_image_failure_can_be_retried(
-    hass, start_login_flow, login_server, path, status, error
+    hass, start_login_flow, login_server, caplog, path, status, error
 ):
+    caplog.set_level(logging.DEBUG, logger="custom_components.subzero")
     login_server.update(
         failure="phonefactor", call_poll_statuses=["449" if path == "call_timeout" else "500"]
     )
@@ -327,6 +329,8 @@ async def test_captcha_image_failure_can_be_retried(
         assert result["description_placeholders"]["captcha_image"] == ""
 
     assert_without_image(result)
+    failure = "stage=captcha_image exception=LoginError cause=None status=503"
+    assert (failure in caplog.text) == (status == 503)
     before_retry = len(login_server["requests"])
     result = await hass.config_entries.flow.async_configure(flow_id, {"method": "onewaysms"})
     assert_without_image(result)
@@ -408,6 +412,7 @@ async def test_rejects_external_redirect_without_requesting_it(login_client):
     [
         ("/authorize", 'SETTINGS = {"api":"CombinedSigninAndSignup"};', 200),
         ("/token", "<html>Temporarily unavailable</html>", 200),
+        ("/authorize", "Service unavailable", 503),
         ("/token", "Service unavailable", 503),
     ],
 )
@@ -418,12 +423,14 @@ async def test_bad_login_responses_report_connection_failure(
     with pytest.raises(auth.LoginError) as error:
         await login_client.login("owner@example.test", "test-only-password")
     assert type(error.value) is auth.LoginError
+    assert error.value.status == (None if status == 200 else status)
 
 
 @pytest.mark.parametrize(("challenge_id", "image"), [("challenge-1", ""), ("", "iVBORw0KGgo=")])
 async def test_incomplete_captcha_prompts_for_a_new_image(
-    start_login_flow, login_server, challenge_id, image
+    start_login_flow, login_server, caplog, challenge_id, image
 ):
+    caplog.set_level(logging.DEBUG, logger="custom_components.subzero")
     login_server.update(
         failure="phonefactor",
         response_path=CAPTCHA_PATH,
@@ -435,6 +442,7 @@ async def test_incomplete_captcha_prompts_for_a_new_image(
     result = await start_login_flow()
     assert result["step_id"] == "user"
     assert result["errors"] == {"base": "captcha_unavailable"}
+    assert "reason=Sub-Zero returned an invalid CAPTCHA challenge." in caplog.text
 
 
 async def test_phonefactor_sms_login_with_captcha(login_server, login_client, freezer):
